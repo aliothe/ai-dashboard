@@ -1,0 +1,253 @@
+package com.aidashboard.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * End-to-end Quarkus integration test exercising the Streamable HTTP MCP server ({@code /mcp}) and minimal UI API
+ * ({@code /ui/api}) backed by embedded SQLite and Narayana JTA.
+ */
+@QuarkusTest
+class McpAndUiIntegrationTest
+{
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Test
+    void servesDarkModeWebComponentsDashboard()
+    {
+        final String html = RestAssured.given()
+                .get( "/" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString();
+        assertTrue( html.contains( "data-theme=\"dark\"" ) );
+        assertTrue( html.contains( "<dashboard-app></dashboard-app>" ) );
+
+        RestAssured.given()
+                .get( "/styles/tokens.css" )
+                .then()
+                .statusCode( 200 );
+        RestAssured.given()
+                .get( "/js/main.js" )
+                .then()
+                .statusCode( 200 );
+    }
+
+    @Test
+    void mcpWorkflowEnforcesTeamRolesAndPriorityGateAndSyncsWithUiApi() throws Exception
+    {
+        final String sessionId = initializeMcpSession();
+        assertNotNull( sessionId, "MCP session ID header must be returned on initialize" );
+
+        // 1. Discover registered MCP tools
+        final JsonNode toolsList = callMcp( sessionId, "2", "tools/list", Map.of() );
+        final List<String> toolNames = new java.util.ArrayList<>();
+        for( final JsonNode tool : toolsList.path( "result" ).path( "tools" ) )
+        {
+            toolNames.add( tool.path( "name" ).asText() );
+        }
+        assertTrue( toolNames.containsAll( List.of(
+                "list_models", "list_projects", "create_project", "get_team_config",
+                "create_task", "claim_next_task", "submit_for_review", "approve_task", "request_changes" ) ) );
+
+        // 2. Create project + default 3-level overview plan via MCP
+        final JsonNode createdProject = callToolJson( sessionId, "3", "create_project", Map.of(
+                "name", "MCP Integration Project",
+                "description", "End-to-end MCP verification",
+                "orchestratorModelId", "claude-opus-4",
+                "coderModelIds", List.of( "claude-sonnet-4" ),
+                "reviewerModelIds", List.of( "gemini-2.5-pro" ) ) );
+        final String planId = createdProject.path( "defaultPlan" ).path( "id" ).asText();
+        assertEquals( 3, createdProject.path( "defaultPlan" ).path( "priorityLevels" ).asInt() );
+
+        // 3. Verify get_team_config returns configured Orchestrator, Coders, Reviewers
+        final JsonNode teamConfig = callToolJson( sessionId, "4", "get_team_config", Map.of( "planId", planId ) );
+        assertEquals( "claude-opus-4", teamConfig.path( "orchestratorModelId" ).asText() );
+        assertEquals( "claude-sonnet-4", teamConfig.path( "coderModelIds" ).get( 0 ).asText() );
+        assertEquals( "gemini-2.5-pro", teamConfig.path( "reviewerModelIds" ).get( 0 ).asText() );
+
+        // 4. Create one P0 task and one P1 task
+        final JsonNode p0Task = callToolJson( sessionId, "5", "create_task", Map.of(
+                "planId", planId,
+                "agentId", "orch-1",
+                "modelId", "claude-opus-4",
+                "title", "P0 Core Task",
+                "priority", "P0" ) ).path( "task" );
+        final JsonNode p1Task = callToolJson( sessionId, "6", "create_task", Map.of(
+                "planId", planId,
+                "agentId", "orch-1",
+                "modelId", "claude-opus-4",
+                "title", "P1 Follow-up Task",
+                "priority", "P1" ) ).path( "task" );
+        final String p0Id = p0Task.path( "id" ).asText();
+        final String p1Id = p1Task.path( "id" ).asText();
+
+        // 5. Unauthorized model attempting to claim as CODER returns MCP isError=true
+        final JsonNode unauthorizedClaim = callMcp( sessionId, "7", "tools/call", Map.of(
+                "name", "claim_next_task",
+                "arguments", Map.of(
+                        "planId", planId,
+                        "agentId", "bad-coder",
+                        "role", "CODER",
+                        "modelId", "gpt-5" ) ) );
+        assertTrue( unauthorizedClaim.path( "result" ).path( "isError" ).asBoolean() );
+
+        // 6. Attempting to start P1 while P0 is open fails with priority gate error
+        final JsonNode blockedStart = callMcp( sessionId, "8", "tools/call", Map.of(
+                "name", "start_task",
+                "arguments", Map.of(
+                        "taskId", p1Id,
+                        "agentId", "coder-1",
+                        "modelId", "claude-sonnet-4" ) ) );
+        assertTrue( blockedStart.path( "result" ).path( "isError" ).asBoolean() );
+
+        // 7. Authorized coder claims P0, reports progress, and submits for review
+        final JsonNode claimed = callToolJson( sessionId, "9", "claim_next_task", Map.of(
+                "planId", planId,
+                "agentId", "coder-1",
+                "role", "CODER",
+                "modelId", "claude-sonnet-4" ) );
+        assertTrue( claimed.path( "claimed" ).asBoolean() );
+        assertEquals( p0Id, claimed.path( "task" ).path( "id" ).asText() );
+
+        callToolJson( sessionId, "10", "report_task_progress", Map.of(
+                "taskId", p0Id,
+                "agentId", "coder-1",
+                "modelId", "claude-sonnet-4",
+                "progressPercent", 75,
+                "note", "Implemented core logic" ) );
+        callToolJson( sessionId, "11", "submit_for_review", Map.of(
+                "taskId", p0Id,
+                "agentId", "coder-1",
+                "modelId", "claude-sonnet-4",
+                "summaryNote", "Ready for review" ) );
+
+        // 8. Verify UI API shows P0 in IN_REVIEW and P1 still locked
+        final Response uiSnapshotBefore = RestAssured.given()
+                .get( "/ui/api/plans/" + planId )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .response();
+        final JsonNode snapBefore = MAPPER.readTree( uiSnapshotBefore.asString() );
+        assertEquals( "P0", snapBefore.path( "activePriorityTier" ).asText() );
+        assertTrue( snapBefore.path( "tiers" ).get( 1 ).path( "locked" ).asBoolean() );
+
+        // 9. Authorized reviewer claims review and approves P0 -> unlocks P1
+        final JsonNode reviewClaim = callToolJson( sessionId, "12", "claim_next_task", Map.of(
+                "planId", planId,
+                "agentId", "rev-1",
+                "role", "REVIEWER",
+                "modelId", "gemini-2.5-pro" ) );
+        assertEquals( p0Id, reviewClaim.path( "task" ).path( "id" ).asText() );
+
+        final JsonNode approval = callToolJson( sessionId, "13", "approve_task", Map.of(
+                "taskId", p0Id,
+                "agentId", "rev-1",
+                "modelId", "gemini-2.5-pro",
+                "reviewNote", "Approved" ) );
+        assertEquals( "P1", approval.path( "unlockedPriorityTier" ).asText() );
+
+        // 10. Verify UI API now shows P1 unlocked and active
+        final Response uiSnapshotAfter = RestAssured.given()
+                .get( "/ui/api/plans/" + planId )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .response();
+        final JsonNode snapAfter = MAPPER.readTree( uiSnapshotAfter.asString() );
+        assertEquals( "P1", snapAfter.path( "activePriorityTier" ).asText() );
+        assertFalse( snapAfter.path( "tiers" ).get( 1 ).path( "locked" ).asBoolean() );
+    }
+
+    private String initializeMcpSession() throws Exception
+    {
+        final Map<String, Object> payload = Map.of(
+                "jsonrpc", "2.0",
+                "id", "1",
+                "method", "initialize",
+                "params", Map.of(
+                        "protocolVersion", "2025-03-26",
+                        "capabilities", Map.of(),
+                        "clientInfo", Map.of( "name", "integration-test", "version", "1.0" ) ) );
+        final Response response = RestAssured.given()
+                .contentType( "application/json" )
+                .accept( "application/json, text/event-stream" )
+                .body( MAPPER.writeValueAsString( payload ) )
+                .post( "/mcp" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .response();
+        return response.getHeader( "Mcp-Session-Id" );
+    }
+
+    private JsonNode callToolJson(
+            final String sessionId,
+            final String requestId,
+            final String toolName,
+            final Map<String, Object> arguments ) throws Exception
+    {
+        final JsonNode response = callMcp( sessionId, requestId, "tools/call", Map.of(
+                "name", toolName,
+                "arguments", arguments ) );
+        assertFalse( response.path( "result" ).path( "isError" ).asBoolean(),
+                "Expected successful tool call for " + toolName + ", got: " + response );
+        final String text = response.path( "result" ).path( "content" ).get( 0 ).path( "text" ).asText();
+        return MAPPER.readTree( text );
+    }
+
+    private JsonNode callMcp(
+            final String sessionId,
+            final String requestId,
+            final String method,
+            final Map<String, Object> params ) throws Exception
+    {
+        final Map<String, Object> payload = Map.of(
+                "jsonrpc", "2.0",
+                "id", requestId,
+                "method", method,
+                "params", params );
+        final Response response = RestAssured.given()
+                .contentType( "application/json" )
+                .accept( "application/json, text/event-stream" )
+                .header( "Mcp-Session-Id", sessionId )
+                .body( MAPPER.writeValueAsString( payload ) )
+                .post( "/mcp" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .response();
+        final String raw = response.asString().trim();
+        if( raw.startsWith( "{" ) )
+        {
+            return MAPPER.readTree( raw );
+        }
+        // Handle SSE-wrapped JSON-RPC response if Streamable HTTP replies as text/event-stream
+        for( final String line : raw.split( "\\R" ) )
+        {
+            if( line.startsWith( "data:" ) )
+            {
+                final String json = line.substring( "data:".length() ).trim();
+                if( json.startsWith( "{" ) )
+                {
+                    return MAPPER.readTree( json );
+                }
+            }
+        }
+        throw new AssertionError( "Unexpected MCP response body: " + raw );
+    }
+}

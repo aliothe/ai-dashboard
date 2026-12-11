@@ -1,0 +1,279 @@
+import { escapeHtml } from '../utils.js';
+
+/**
+ * Interactive selector for 1 Orchestrator model, 1+ Coder models, and 1+ Reviewer models.
+ * Supports both project-level defaults and per-plan overrides.
+ */
+class TeamConfigPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._models = [];
+    this._team = null;
+    this._scope = 'PROJECT';
+    this._expanded = false;
+  }
+
+  set data({ models, team, scope, expanded }) {
+    this._models = (models || []).filter((m) => m.enabled);
+    this._team = team;
+    this._scope = scope || 'PROJECT';
+    if (typeof expanded === 'boolean') {
+      this._expanded = expanded;
+    }
+    this.render();
+  }
+
+  render() {
+    if (!this._team) {
+      this.shadowRoot.innerHTML = '';
+      return;
+    }
+    const t = this._team;
+    const isPlanOverride = t.planOverrideApplied;
+
+    const summaryPills = `
+      <div class="summary-bar">
+        <div class="role-group">
+          <span class="role-label">Orchestrator</span>
+          <span class="pill orch">${escapeHtml(t.orchestratorModelId)}</span>
+        </div>
+        <div class="role-group">
+          <span class="role-label">Coders</span>
+          ${t.coderModelIds.map((m) => `<span class="pill coder">${escapeHtml(m)}</span>`).join('')}
+        </div>
+        <div class="role-group">
+          <span class="role-label">Reviewers</span>
+          ${t.reviewerModelIds.map((m) => `<span class="pill reviewer">${escapeHtml(m)}</span>`).join('')}
+        </div>
+        <div class="summary-actions">
+          ${isPlanOverride ? `<span class="override-badge">Plan override active</span>` : `<span class="inherit-badge">Project defaults</span>`}
+          <button class="btn-secondary" id="toggle-edit">${this._expanded ? 'Close team editor' : 'Configure models'}</button>
+        </div>
+      </div>
+    `;
+
+    const orchestratorOptions = this._models.map((m) => `
+      <option value="${escapeHtml(m.id)}" ${m.id === t.orchestratorModelId ? 'selected' : ''}>
+        ${escapeHtml(m.displayName)} (${escapeHtml(m.provider)})
+      </option>
+    `).join('');
+
+    const renderChips = (roleName, selectedList) => this._models.map((m) => {
+      const checked = selectedList.includes(m.id) ? 'checked' : '';
+      return `
+        <label class="chip">
+          <input type="checkbox" name="${roleName}" value="${escapeHtml(m.id)}" ${checked}>
+          <span>${escapeHtml(m.displayName)}</span>
+          <small>${escapeHtml(m.provider)}</small>
+        </label>
+      `;
+    }).join('');
+
+    const editorHtml = this._expanded ? `
+      <form class="editor" id="team-form">
+        <div class="editor-grid">
+          <div class="field">
+            <label for="orch-select">Orchestrator (single model)</label>
+            <select id="orch-select" name="orchestrator">${orchestratorOptions}</select>
+          </div>
+          <div class="field">
+            <label>Coders (select 1 or more)</label>
+            <div class="chip-grid">${renderChips('coder', t.coderModelIds)}</div>
+          </div>
+          <div class="field">
+            <label>Reviewers (select 1 or more)</label>
+            <div class="chip-grid">${renderChips('reviewer', t.reviewerModelIds)}</div>
+          </div>
+        </div>
+        <div class="editor-footer">
+          <button type="submit" class="btn-primary" data-target="PROJECT">Save as project defaults</button>
+          <button type="button" class="btn-secondary" id="save-plan-override">Apply as override for this plan</button>
+          ${isPlanOverride ? `<button type="button" class="btn-danger" id="clear-plan-override">Reset plan to project defaults</button>` : ''}
+        </div>
+      </form>
+    ` : '';
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+          background: var(--bg-surface);
+          border: 1px solid var(--border-subtle);
+          border-radius: var(--radius-md);
+          padding: 12px 14px;
+        }
+        .summary-bar {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 14px;
+          justify-content: space-between;
+        }
+        .role-group {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .role-label {
+          font-size: 11px;
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+          color: var(--text-muted);
+          font-weight: 600;
+        }
+        .pill {
+          font-family: var(--font-mono);
+          font-size: 11px;
+          padding: 3px 8px;
+          border-radius: 999px;
+          font-weight: 600;
+        }
+        .pill.orch { background: var(--accent-primary-bg); color: var(--accent-primary); }
+        .pill.coder { background: var(--accent-purple-bg); color: var(--accent-purple); }
+        .pill.reviewer { background: var(--accent-success-bg); color: var(--accent-success); }
+        .summary-actions {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          margin-left: auto;
+        }
+        .override-badge {
+          font-size: 11px;
+          padding: 3px 8px;
+          border-radius: 999px;
+          background: var(--accent-warning-bg);
+          color: var(--accent-warning);
+          font-weight: 600;
+        }
+        .inherit-badge {
+          font-size: 11px;
+          color: var(--text-muted);
+        }
+        .editor {
+          margin-top: 14px;
+          padding-top: 14px;
+          border-top: 1px solid var(--border-subtle);
+        }
+        .editor-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+          gap: 14px;
+        }
+        .field label {
+          display: block;
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--text-secondary);
+          margin-bottom: 6px;
+        }
+        select {
+          width: 100%;
+          padding: 8px 10px;
+          border-radius: var(--radius-sm);
+          border: 1px solid var(--border-strong);
+          background: var(--bg-surface-elevated);
+          color: var(--text-primary);
+          font-size: 13px;
+        }
+        .chip-grid {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .chip {
+          display: inline-flex !important;
+          align-items: center;
+          gap: 6px;
+          padding: 5px 9px;
+          border-radius: var(--radius-sm);
+          border: 1px solid var(--border-strong);
+          background: var(--bg-surface-elevated);
+          cursor: pointer;
+          font-size: 12px !important;
+          font-weight: 500 !important;
+          color: var(--text-primary) !important;
+          margin-bottom: 0 !important;
+        }
+        .chip small {
+          color: var(--text-muted);
+          font-size: 10px;
+        }
+        .editor-footer {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+          margin-top: 14px;
+        }
+        button {
+          border-radius: var(--radius-sm);
+          padding: 7px 12px;
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .btn-primary {
+          background: var(--accent-primary);
+          color: #ffffff;
+          border: none;
+        }
+        .btn-secondary {
+          background: var(--bg-surface-elevated);
+          color: var(--text-primary);
+          border: 1px solid var(--border-strong);
+        }
+        .btn-danger {
+          background: var(--accent-danger-bg);
+          color: var(--accent-danger);
+          border: 1px solid var(--accent-danger);
+        }
+      </style>
+      ${summaryPills}
+      ${editorHtml}
+    `;
+
+    this.shadowRoot.getElementById('toggle-edit').addEventListener('click', () => {
+      this._expanded = !this._expanded;
+      this.render();
+    });
+
+    const form = this.shadowRoot.getElementById('team-form');
+    if (form) {
+      const readSelection = () => ({
+        orchestratorModelId: this.shadowRoot.getElementById('orch-select').value,
+        coderModelIds: [...form.querySelectorAll('input[name="coder"]:checked')].map((el) => el.value),
+        reviewerModelIds: [...form.querySelectorAll('input[name="reviewer"]:checked')].map((el) => el.value)
+      });
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        this.dispatchEvent(new CustomEvent('save-project-team', {
+          detail: readSelection(),
+          bubbles: true,
+          composed: true
+        }));
+      });
+
+      this.shadowRoot.getElementById('save-plan-override').addEventListener('click', () => {
+        this.dispatchEvent(new CustomEvent('save-plan-team-override', {
+          detail: readSelection(),
+          bubbles: true,
+          composed: true
+        }));
+      });
+
+      const clearBtn = this.shadowRoot.getElementById('clear-plan-override');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+          this.dispatchEvent(new CustomEvent('clear-plan-team-override', {
+            bubbles: true,
+            composed: true
+          }));
+        });
+      }
+    }
+  }
+}
+
+customElements.define('team-config-panel', TeamConfigPanel);

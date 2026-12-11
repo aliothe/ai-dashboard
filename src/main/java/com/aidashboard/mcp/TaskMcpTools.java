@@ -1,0 +1,287 @@
+package com.aidashboard.mcp;
+
+import com.aidashboard.domain.AgentRole;
+import com.aidashboard.domain.DomainValidationException;
+import com.aidashboard.domain.Priority;
+import com.aidashboard.domain.Task;
+import com.aidashboard.domain.TaskEvent;
+import com.aidashboard.service.TaskWorkflowService;
+import io.quarkiverse.mcp.server.Tool;
+import io.quarkiverse.mcp.server.ToolArg;
+import jakarta.inject.Inject;
+import jakarta.inject.Singleton;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * MCP tools for creating prioritized tasks, claiming role-matched work, reporting progress, submitting reviews,
+ * and approving or requesting changes under strict priority gating.
+ *
+ * <p>Thread safety: Stateless and thread-safe when injected services are thread-safe.</p>
+ */
+@Singleton
+public final class TaskMcpTools
+{
+    private final TaskWorkflowService workflowService;
+
+    /**
+     * Response returned by {@code claim_next_task} when either a task is claimed or no task is claimable in the active
+     * priority tier.
+     *
+     * @param claimed {@code true} when a task was claimed
+     * @param message explanatory message when {@code claimed == false}, or claim confirmation
+     * @param task the claimed task, or {@code null} when none is currently eligible
+     */
+    public record ClaimTaskResponse( boolean claimed, String message, Task task )
+    {
+    }
+
+    /**
+     * Creates a new {@link TaskMcpTools}.
+     *
+     * @param workflowService task workflow service; must not be {@code null}
+     */
+    @Inject
+    public TaskMcpTools( final TaskWorkflowService workflowService )
+    {
+        this.workflowService = Objects.requireNonNull( workflowService, "workflowService must not be null" );
+    }
+
+    /**
+     * Adds a task to an overview plan as an authorized Orchestrator model, preempting lower-priority running tasks.
+     *
+     * @param planId overview plan ID
+     * @param agentId orchestrator agent identifier
+     * @param modelId orchestrator model identifier
+     * @param title task title
+     * @param description optional task description
+     * @param priority priority label ({@code P0..P(N-1)}) or zero-based rank
+     * @return created task and any preempted lower-priority tasks
+     */
+    @Tool( name = "create_task", description = "Create a prioritized task in an overview plan as the configured Orchestrator model. Automatically moves lower-priority IN_PROGRESS tasks to BLOCKED." )
+    public TaskWorkflowService.CreateTaskResult createTask(
+            @ToolArg( description = "Overview plan ID." ) final String planId,
+            @ToolArg( description = "Agent instance ID." ) final String agentId,
+            @ToolArg( description = "Orchestrator model ID configured for this plan." ) final String modelId,
+            @ToolArg( description = "Concise task title." ) final String title,
+            @ToolArg( description = "Optional detailed task description." ) final Optional<String> description,
+            @ToolArg( description = "Priority label (for example P0, P1, P2) or zero-based rank." ) final String priority )
+    {
+        return McpToolExecutor.run( () -> workflowService.createTask(
+                planId,
+                agentId,
+                AgentRole.ORCHESTRATOR,
+                modelId,
+                title,
+                description.orElse( "" ),
+                Priority.parse( priority ) ) );
+    }
+
+    /**
+     * Atomically claims the next eligible task in the active priority tier for a configured Coder or Reviewer model.
+     *
+     * @param planId overview plan ID
+     * @param agentId agent instance identifier
+     * @param role {@code CODER} or {@code REVIEWER}
+     * @param modelId model identifier authorized for {@code role}
+     * @return {@link ClaimTaskResponse} indicating whether a task was claimed
+     */
+    @Tool( name = "claim_next_task", description = "Atomically claim the next eligible TODO task (role=CODER) or unassigned IN_REVIEW task (role=REVIEWER) in the highest active priority tier." )
+    public ClaimTaskResponse claimNextTask(
+            @ToolArg( description = "Overview plan ID." ) final String planId,
+            @ToolArg( description = "Agent instance ID." ) final String agentId,
+            @ToolArg( description = "Agent role: CODER or REVIEWER." ) final String role,
+            @ToolArg( description = "Model ID authorized for the given role on this plan." ) final String modelId )
+    {
+        return McpToolExecutor.run( () ->
+        {
+            final AgentRole parsedRole = parseRole( role );
+            final Optional<Task> claimed = workflowService.claimNextTask( planId, agentId, parsedRole, modelId );
+            return claimed
+                    .map( task -> new ClaimTaskResponse(
+                            true,
+                            "Claimed " + task.priority().label() + " task '" + task.title() + "' as " + parsedRole,
+                            task ) )
+                    .orElseGet( () -> new ClaimTaskResponse(
+                            false,
+                            "No claimable task is currently available for role " + parsedRole
+                                    + " in the highest active priority tier.",
+                            null ) );
+        } );
+    }
+
+    /**
+     * Starts a specific {@code TODO} task as an authorized Coder model if the priority gate permits.
+     *
+     * @param taskId task ID
+     * @param agentId coder agent identifier
+     * @param modelId authorized coder model ID
+     * @return updated {@link Task}
+     */
+    @Tool( name = "start_task", description = "Start a specific TODO task as a configured CODER model if no higher-priority tasks remain incomplete." )
+    public Task startTask(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Coder agent instance ID." ) final String agentId,
+            @ToolArg( description = "Authorized CODER model ID." ) final String modelId )
+    {
+        return McpToolExecutor.run( () -> workflowService.startTask( taskId, agentId, modelId ) );
+    }
+
+    /**
+     * Reports incremental progress (0..100) and a note on an {@code IN_PROGRESS} task as an authorized Coder model.
+     *
+     * @param taskId task ID
+     * @param agentId coder agent identifier
+     * @param modelId authorized coder model ID
+     * @param progressPercent completion percentage (0..100)
+     * @param note progress note
+     * @return updated {@link Task}
+     */
+    @Tool( name = "report_task_progress", description = "Report incremental coding progress (0..100) and a status note for an IN_PROGRESS task." )
+    public Task reportTaskProgress(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Coder agent instance ID." ) final String agentId,
+            @ToolArg( description = "Authorized CODER model ID." ) final String modelId,
+            @ToolArg( description = "Completion percentage from 0 to 100." ) final int progressPercent,
+            @ToolArg( description = "Progress update note." ) final String note )
+    {
+        return McpToolExecutor.run( () -> workflowService.reportProgress(
+                taskId, agentId, modelId, progressPercent, note ) );
+    }
+
+    /**
+     * Submits an {@code IN_PROGRESS} task for review by a configured Reviewer model.
+     *
+     * @param taskId task ID
+     * @param agentId coder agent identifier
+     * @param modelId authorized coder model ID
+     * @param summaryNote optional implementation summary for the reviewer
+     * @return updated {@link Task} in {@code IN_REVIEW}
+     */
+    @Tool( name = "submit_for_review", description = "Submit an IN_PROGRESS task for review (transitions to IN_REVIEW). Lower priority tiers stay locked until a Reviewer approves." )
+    public Task submitForReview(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Coder agent instance ID." ) final String agentId,
+            @ToolArg( description = "Authorized CODER model ID." ) final String modelId,
+            @ToolArg( description = "Optional summary of completed changes for the reviewer." ) final Optional<String> summaryNote )
+    {
+        return McpToolExecutor.run( () -> workflowService.submitForReview(
+                taskId, agentId, modelId, summaryNote.orElse( "" ) ) );
+    }
+
+    /**
+     * Approves an {@code IN_REVIEW} task as an authorized Reviewer model, marking it {@code DONE} and unlocking the
+     * next priority tier (and returning preempted tasks to {@code TODO}) if complete.
+     *
+     * @param taskId task ID
+     * @param agentId reviewer agent identifier
+     * @param modelId authorized reviewer model ID
+     * @param reviewNote optional approval note
+     * @return completion result including unlocked tier and auto-unblocked tasks
+     */
+    @Tool( name = "approve_task", description = "Approve an IN_REVIEW task as a configured REVIEWER model, marking it DONE and unlocking the next priority tier if complete." )
+    public TaskWorkflowService.TerminalTransitionResult approveTask(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Reviewer agent instance ID." ) final String agentId,
+            @ToolArg( description = "Authorized REVIEWER model ID." ) final String modelId,
+            @ToolArg( description = "Optional review approval note." ) final Optional<String> reviewNote )
+    {
+        return McpToolExecutor.run( () -> workflowService.approveTask(
+                taskId, agentId, modelId, reviewNote.orElse( "" ) ) );
+    }
+
+    /**
+     * Rejects an {@code IN_REVIEW} task as an authorized Reviewer model, returning it to {@code TODO} with feedback.
+     *
+     * @param taskId task ID
+     * @param agentId reviewer agent identifier
+     * @param modelId authorized reviewer model ID
+     * @param feedbackNote required review feedback explaining what to fix
+     * @return updated {@link Task} returned to {@code TODO}
+     */
+    @Tool( name = "request_changes", description = "Request changes on an IN_REVIEW task as a configured REVIEWER model, returning it to TODO while keeping lower priority tiers locked." )
+    public Task requestChanges(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Reviewer agent instance ID." ) final String agentId,
+            @ToolArg( description = "Authorized REVIEWER model ID." ) final String modelId,
+            @ToolArg( description = "Required feedback describing requested changes." ) final String feedbackNote )
+    {
+        return McpToolExecutor.run( () -> workflowService.requestChanges(
+                taskId, agentId, modelId, feedbackNote ) );
+    }
+
+    /**
+     * Marks an {@code IN_PROGRESS} or {@code TODO} task as manually {@code BLOCKED}.
+     *
+     * @param taskId task ID
+     * @param agentId agent identifier
+     * @param role agent role ({@code CODER} or {@code ORCHESTRATOR})
+     * @param modelId authorized model ID
+     * @param reason blocking explanation
+     * @return updated {@link Task}
+     */
+    @Tool( name = "block_task", description = "Mark a task as manually BLOCKED with an explanation." )
+    public Task blockTask(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Agent instance ID." ) final String agentId,
+            @ToolArg( description = "Agent role: CODER, REVIEWER, or ORCHESTRATOR." ) final String role,
+            @ToolArg( description = "Authorized model ID for the given role." ) final String modelId,
+            @ToolArg( description = "Explanation of why the task is blocked." ) final String reason )
+    {
+        return McpToolExecutor.run( () -> workflowService.blockTask(
+                taskId, agentId, parseRole( role ), modelId, reason ) );
+    }
+
+    /**
+     * Cancels a non-terminal task as an authorized Orchestrator model, unlocking lower priority tiers if applicable.
+     *
+     * @param taskId task ID
+     * @param agentId orchestrator agent identifier
+     * @param modelId authorized orchestrator model ID
+     * @param reason cancellation reason
+     * @return cancellation result including any unlocked tier and auto-unblocked tasks
+     */
+    @Tool( name = "cancel_task", description = "Cancel a task as the configured ORCHESTRATOR model, unlocking the next priority tier if complete." )
+    public TaskWorkflowService.TerminalTransitionResult cancelTask(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Orchestrator agent instance ID." ) final String agentId,
+            @ToolArg( description = "Authorized ORCHESTRATOR model ID." ) final String modelId,
+            @ToolArg( description = "Reason for cancelling the task." ) final String reason )
+    {
+        return McpToolExecutor.run( () -> workflowService.cancelTask(
+                taskId, agentId, AgentRole.ORCHESTRATOR, modelId, reason ) );
+    }
+
+    /**
+     * Returns the chronological audit trail of agent and human events for a task.
+     *
+     * @param taskId task ID
+     * @return list of {@link TaskEvent}
+     */
+    @Tool( name = "get_task_events", description = "Retrieve the chronological progress and review history for a task." )
+    public List<TaskEvent> getTaskEvents(
+            @ToolArg( description = "Task ID." ) final String taskId )
+    {
+        return McpToolExecutor.run( () -> workflowService.getTaskEvents( taskId ) );
+    }
+
+    private static AgentRole parseRole( final String raw )
+    {
+        if( raw == null || raw.isBlank() )
+        {
+            throw new DomainValidationException( "role must not be blank; expected ORCHESTRATOR, CODER, or REVIEWER" );
+        }
+        try
+        {
+            return AgentRole.valueOf( raw.trim().toUpperCase( Locale.ROOT ) );
+        }
+        catch( final IllegalArgumentException e )
+        {
+            throw new DomainValidationException(
+                    "Invalid role '" + raw + "'. Expected ORCHESTRATOR, CODER, or REVIEWER." );
+        }
+    }
+}

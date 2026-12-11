@@ -1,0 +1,886 @@
+import { api } from '../api-client.js';
+import { DashboardEventClient } from '../event-store.js';
+import { escapeHtml } from '../utils.js';
+
+const THEME_STORAGE_KEY = 'ai-dashboard-theme';
+
+/**
+ * Top-level shell managing state, dark-mode default theme, live SSE updates, modals, and dashboard layout.
+ */
+class DashboardApp extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._models = [];
+    this._projects = [];
+    this._plans = [];
+    this._selectedProjectId = null;
+    this._selectedPlanId = null;
+    this._snapshot = null;
+    this._selectedTask = null;
+    this._selectedTaskEvents = [];
+    this._activity = [];
+    this._sseConnected = false;
+    this._toast = null;
+    this._toastTimer = null;
+    this._modal = null;
+    this._theme = localStorage.getItem(THEME_STORAGE_KEY) || 'dark';
+    this._eventClient = new DashboardEventClient();
+  }
+
+  connectedCallback() {
+    document.documentElement.dataset.theme = this._theme;
+    this.renderShell();
+    this._bindEvents();
+    this._eventClient.connect();
+    this.loadInitialData();
+  }
+
+  disconnectedCallback() {
+    this._eventClient.disconnect();
+  }
+
+  async loadInitialData() {
+    try {
+      const [models, projects, recentEvents] = await Promise.all([
+        api.listModels(true),
+        api.listProjects(),
+        api.getRecentActivity(35)
+      ]);
+      this._models = models;
+      this._projects = projects;
+      this._activity = recentEvents.map((ev) => ({
+        type: ev.eventType,
+        summary: `${ev.agentRole}${ev.modelId ? ` (${ev.modelId})` : ''}: ${ev.message}`,
+        timestamp: ev.createdAt,
+        kind: this._classifyEvent(ev.eventType)
+      }));
+
+      if (!this._selectedProjectId && projects.length > 0) {
+        this._selectedProjectId = projects[0].project.id;
+      }
+      if (this._selectedProjectId) {
+        await this.loadProjectPlans(this._selectedProjectId, true);
+      } else {
+        this._plans = [];
+        this._snapshot = null;
+      }
+      this.syncViews();
+    } catch (err) {
+      this.showToast(err.message, 'error');
+    }
+  }
+
+  async loadProjectPlans(projectId, keepPlanIfPresent = false) {
+    this._plans = await api.listPlans(projectId);
+    const matchesExisting = keepPlanIfPresent && this._plans.some((p) => p.id === this._selectedPlanId);
+    if (!matchesExisting) {
+      this._selectedPlanId = this._plans.length > 0 ? this._plans[0].id : null;
+    }
+    if (this._selectedPlanId) {
+      this._snapshot = await api.getPlanSnapshot(this._selectedPlanId);
+    } else {
+      this._snapshot = null;
+    }
+  }
+
+  async refreshActiveState() {
+    try {
+      const [models, projects] = await Promise.all([
+        api.listModels(true),
+        api.listProjects()
+      ]);
+      this._models = models;
+      this._projects = projects;
+      if (this._selectedProjectId && projects.some((p) => p.project.id === this._selectedProjectId)) {
+        await this.loadProjectPlans(this._selectedProjectId, true);
+      } else if (projects.length > 0) {
+        this._selectedProjectId = projects[0].project.id;
+        await this.loadProjectPlans(this._selectedProjectId, false);
+      }
+      if (this._selectedTask) {
+        const allTasks = (this._snapshot?.tiers || []).flatMap((tier) => tier.tasks);
+        const refreshedTask = allTasks.find((t) => t.id === this._selectedTask.id);
+        if (refreshedTask) {
+          this._selectedTask = refreshedTask;
+          this._selectedTaskEvents = await api.getTaskEvents(refreshedTask.id);
+        }
+      }
+      this.syncViews();
+    } catch (err) {
+      this.showToast(err.message, 'error');
+    }
+  }
+
+  _bindEvents() {
+    this._eventClient.addEventListener('connection-change', (e) => {
+      this._sseConnected = e.detail.connected;
+      this.syncHeader();
+    });
+
+    this._eventClient.addEventListener('dashboard-event', (e) => {
+      const ev = e.detail;
+      this._activity = [
+        {
+          type: ev.type,
+          summary: ev.summary,
+          timestamp: ev.timestamp,
+          kind: this._classifyEvent(ev.type)
+        },
+        ...this._activity
+      ].slice(0, 60);
+      this.refreshActiveState();
+    });
+
+    this.shadowRoot.addEventListener('select-project', async (e) => {
+      this._selectedProjectId = e.detail.projectId;
+      this._selectedTask = null;
+      await this.loadProjectPlans(this._selectedProjectId, false);
+      this.syncViews();
+    });
+
+    this.shadowRoot.addEventListener('select-plan', async (e) => {
+      this._selectedPlanId = e.detail.planId;
+      this._selectedTask = null;
+      this._snapshot = await api.getPlanSnapshot(this._selectedPlanId);
+      this.syncViews();
+    });
+
+    this.shadowRoot.addEventListener('select-task', async (e) => {
+      this._selectedTask = e.detail.task;
+      this._selectedTaskEvents = await api.getTaskEvents(this._selectedTask.id);
+      this.syncDrawer();
+    });
+
+    this.shadowRoot.addEventListener('close-drawer', () => {
+      this._selectedTask = null;
+      this._selectedTaskEvents = [];
+      this.syncDrawer();
+    });
+
+    this.shadowRoot.addEventListener('task-action', async (e) => {
+      const { taskId, action, note } = e.detail;
+      try {
+        await api.performTaskAction(taskId, action, note);
+        this.showToast(`Applied ${action}`, 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('save-project-team', async (e) => {
+      if (!this._selectedProjectId) {
+        return;
+      }
+      try {
+        await api.updateProjectTeam(this._selectedProjectId, e.detail);
+        this.showToast('Updated project default models', 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('save-plan-team-override', async (e) => {
+      if (!this._selectedPlanId) {
+        return;
+      }
+      try {
+        await api.setPlanTeamOverride(this._selectedPlanId, e.detail);
+        this.showToast('Applied plan-level model override', 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('clear-plan-team-override', async () => {
+      if (!this._selectedPlanId) {
+        return;
+      }
+      try {
+        await api.clearPlanTeamOverride(this._selectedPlanId);
+        this.showToast('Reset plan to project default models', 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('open-new-project', () => this.openModal('new-project'));
+    this.shadowRoot.addEventListener('open-models-modal', () => this.openModal('models'));
+    this.shadowRoot.addEventListener('open-new-plan', () => this.openModal('new-plan'));
+    this.shadowRoot.addEventListener('open-edit-plan', (e) => this.openModal('edit-plan', e.detail.plan));
+    this.shadowRoot.addEventListener('open-new-task', (e) => this.openModal('new-task', e.detail));
+  }
+
+  _classifyEvent(type) {
+    const upper = String(type || '').toUpperCase();
+    if (upper.includes('UNLOCK') || upper.includes('APPROVED')) return 'unlock';
+    if (upper.includes('PREEMPT') || upper.includes('BLOCK')) return 'preempt';
+    if (upper.includes('REVIEW')) return 'review';
+    return '';
+  }
+
+  toggleTheme() {
+    this._theme = this._theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem(THEME_STORAGE_KEY, this._theme);
+    document.documentElement.dataset.theme = this._theme;
+    this.syncHeader();
+  }
+
+  showToast(message, level = 'info') {
+    this._toast = { message, level };
+    clearTimeout(this._toastTimer);
+    this.syncToast();
+    this._toastTimer = setTimeout(() => {
+      this._toast = null;
+      this.syncToast();
+    }, 5000);
+  }
+
+  renderShell() {
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: flex;
+          flex-direction: column;
+          height: 100vh;
+          background: var(--bg-canvas);
+          color: var(--text-primary);
+        }
+        header {
+          height: 54px;
+          padding: 0 18px;
+          background: var(--bg-surface);
+          border-bottom: 1px solid var(--border-subtle);
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-shrink: 0;
+        }
+        .brand {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          font-weight: 700;
+          font-size: 15px;
+        }
+        .brand-mark {
+          width: 24px;
+          height: 24px;
+          border-radius: 6px;
+          background: linear-gradient(135deg, var(--accent-primary), var(--accent-purple));
+          display: grid;
+          place-items: center;
+          color: #ffffff;
+          font-size: 12px;
+          font-family: var(--font-mono);
+        }
+        .status-bar {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .mcp-pill {
+          font-family: var(--font-mono);
+          font-size: 11px;
+          padding: 4px 9px;
+          border-radius: var(--radius-sm);
+          background: var(--bg-surface-elevated);
+          border: 1px solid var(--border-subtle);
+          color: var(--text-secondary);
+        }
+        .sse-pill {
+          font-size: 11px;
+          font-weight: 600;
+          padding: 4px 9px;
+          border-radius: 999px;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .sse-pill.live { background: var(--accent-success-bg); color: var(--accent-success); }
+        .sse-pill.offline { background: var(--accent-danger-bg); color: var(--accent-danger); }
+        .sse-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+        .theme-btn {
+          background: var(--bg-surface-elevated);
+          color: var(--text-primary);
+          border: 1px solid var(--border-strong);
+          border-radius: var(--radius-sm);
+          padding: 5px 10px;
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .workspace {
+          flex: 1;
+          min-height: 0;
+          display: grid;
+          grid-template-columns: 270px minmax(0, 1fr) 300px;
+        }
+        @media (max-width: 1120px) {
+          .workspace { grid-template-columns: 240px minmax(0, 1fr); }
+          activity-feed { display: none; }
+        }
+        @media (max-width: 780px) {
+          .workspace { grid-template-columns: 1fr; }
+          project-sidebar { height: auto; border-right: none; border-bottom: 1px solid var(--border-subtle); }
+        }
+        main {
+          overflow-y: auto;
+          padding: 18px 20px;
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+        }
+        .empty-state {
+          margin: auto;
+          max-width: 440px;
+          text-align: center;
+          background: var(--bg-surface);
+          border: 1px solid var(--border-subtle);
+          border-radius: var(--radius-lg);
+          padding: 28px 24px;
+        }
+        .empty-state h2 { margin: 0 0 8px 0; }
+        .empty-state p { margin: 0 0 16px 0; color: var(--text-secondary); }
+        .btn-primary {
+          background: var(--accent-primary);
+          color: #ffffff;
+          border: none;
+          border-radius: var(--radius-sm);
+          padding: 8px 14px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .lanes {
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .toast {
+          position: fixed;
+          bottom: 18px;
+          right: 18px;
+          max-width: 420px;
+          padding: 11px 14px;
+          border-radius: var(--radius-md);
+          font-size: 13px;
+          font-weight: 500;
+          box-shadow: var(--shadow-md);
+          z-index: 60;
+          background: var(--bg-surface-elevated);
+          border: 1px solid var(--border-strong);
+          color: var(--text-primary);
+        }
+        .toast.error {
+          background: var(--accent-danger-bg);
+          border-color: var(--accent-danger);
+          color: var(--accent-danger);
+        }
+        .toast.success {
+          background: var(--accent-success-bg);
+          border-color: var(--accent-success);
+          color: var(--accent-success);
+        }
+        .modal-backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(0, 0, 0, 0.65);
+          display: grid;
+          place-items: center;
+          z-index: 50;
+          padding: 16px;
+        }
+        .modal {
+          width: min(560px, 100%);
+          max-height: 90vh;
+          overflow-y: auto;
+          background: var(--bg-surface);
+          border: 1px solid var(--border-strong);
+          border-radius: var(--radius-lg);
+          padding: 20px;
+          box-shadow: var(--shadow-md);
+        }
+        .modal h3 { margin: 0 0 14px 0; font-size: 18px; }
+        .field { margin-bottom: 12px; }
+        .field label {
+          display: block;
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--text-secondary);
+          margin-bottom: 5px;
+        }
+        .field input[type="text"],
+        .field input[type="number"],
+        .field textarea,
+        .field select {
+          width: 100%;
+          padding: 8px 10px;
+          border-radius: var(--radius-sm);
+          border: 1px solid var(--border-strong);
+          background: var(--bg-surface-elevated);
+          color: var(--text-primary);
+          font-family: inherit;
+          font-size: 13px;
+        }
+        .field textarea { min-height: 76px; resize: vertical; }
+        .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+        .chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 5px 9px;
+          border-radius: var(--radius-sm);
+          border: 1px solid var(--border-strong);
+          background: var(--bg-surface-elevated);
+          font-size: 12px;
+          cursor: pointer;
+        }
+        .modal-actions {
+          display: flex;
+          justify-content: flex-end;
+          gap: 8px;
+          margin-top: 16px;
+        }
+        .btn-secondary {
+          background: var(--bg-surface-elevated);
+          color: var(--text-primary);
+          border: 1px solid var(--border-strong);
+          border-radius: var(--radius-sm);
+          padding: 8px 13px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .model-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 8px 10px;
+          border-radius: var(--radius-sm);
+          background: var(--bg-surface-elevated);
+          border: 1px solid var(--border-subtle);
+          margin-bottom: 6px;
+          font-size: 12px;
+        }
+        .model-id { font-family: var(--font-mono); color: var(--text-muted); font-size: 11px; }
+        .hint { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+      </style>
+      <header>
+        <div class="brand">
+          <span class="brand-mark">AI</span>
+          <span>Agent Progress Dashboard</span>
+        </div>
+        <div class="status-bar">
+          <span class="mcp-pill">MCP: ${escapeHtml(window.location.origin)}/mcp</span>
+          <span class="sse-pill offline" id="sse-pill"><span class="sse-dot"></span><span id="sse-text">Connecting</span></span>
+          <button class="theme-btn" id="theme-toggle"></button>
+        </div>
+      </header>
+      <div class="workspace">
+        <project-sidebar id="sidebar"></project-sidebar>
+        <main id="main"></main>
+        <activity-feed id="feed"></activity-feed>
+      </div>
+      <task-detail-drawer id="drawer"></task-detail-drawer>
+      <div id="modal-root"></div>
+      <div id="toast-root"></div>
+    `;
+
+    this.shadowRoot.getElementById('theme-toggle').addEventListener('click', () => this.toggleTheme());
+    this.syncHeader();
+  }
+
+  syncHeader() {
+    const pill = this.shadowRoot.getElementById('sse-pill');
+    const text = this.shadowRoot.getElementById('sse-text');
+    const themeBtn = this.shadowRoot.getElementById('theme-toggle');
+    if (pill && text) {
+      pill.className = `sse-pill ${this._sseConnected ? 'live' : 'offline'}`;
+      text.textContent = this._sseConnected ? 'Live SSE' : 'Reconnecting';
+    }
+    if (themeBtn) {
+      themeBtn.textContent = this._theme === 'dark' ? 'Switch to light' : 'Switch to dark';
+    }
+  }
+
+  syncViews() {
+    const sidebar = this.shadowRoot.getElementById('sidebar');
+    if (sidebar) {
+      sidebar.data = { projects: this._projects, selectedProjectId: this._selectedProjectId };
+    }
+    const feed = this.shadowRoot.getElementById('feed');
+    if (feed) {
+      feed.items = this._activity;
+    }
+    this.syncMain();
+    this.syncDrawer();
+  }
+
+  syncMain() {
+    const main = this.shadowRoot.getElementById('main');
+    if (!main) {
+      return;
+    }
+    if (!this._snapshot) {
+      main.innerHTML = `
+        <div class="empty-state">
+          <h2>Welcome to your local AI dashboard</h2>
+          <p>Create a project to select your Orchestrator, Coder, and Reviewer models, configure priority levels, and connect MCP agents.</p>
+          <button class="btn-primary" id="empty-new-project">Create first project</button>
+        </div>
+      `;
+      main.querySelector('#empty-new-project')?.addEventListener('click', () => this.openModal('new-project'));
+      return;
+    }
+
+    main.innerHTML = '';
+    const planHeader = document.createElement('plan-header');
+    planHeader.data = { snapshot: this._snapshot, plans: this._plans };
+    main.appendChild(planHeader);
+
+    const teamPanel = document.createElement('team-config-panel');
+    teamPanel.data = {
+      models: this._models,
+      team: this._snapshot.effectiveTeam,
+      scope: this._snapshot.effectiveTeam.planOverrideApplied ? 'PLAN' : 'PROJECT'
+    };
+    main.appendChild(teamPanel);
+
+    const lanes = document.createElement('div');
+    lanes.className = 'lanes';
+    for (const tier of this._snapshot.tiers) {
+      const lane = document.createElement('priority-lane');
+      lane.data = tier;
+      lanes.appendChild(lane);
+    }
+    main.appendChild(lanes);
+  }
+
+  syncDrawer() {
+    const drawer = this.shadowRoot.getElementById('drawer');
+    if (drawer) {
+      drawer.data = { task: this._selectedTask, events: this._selectedTaskEvents };
+    }
+  }
+
+  syncToast() {
+    const root = this.shadowRoot.getElementById('toast-root');
+    if (!root) {
+      return;
+    }
+    if (!this._toast) {
+      root.innerHTML = '';
+      return;
+    }
+    root.innerHTML = `<div class="toast ${escapeHtml(this._toast.level)}">${escapeHtml(this._toast.message)}</div>`;
+  }
+
+  openModal(kind, payload = null) {
+    this._modal = { kind, payload };
+    this.renderModal();
+  }
+
+  closeModal() {
+    this._modal = null;
+    const root = this.shadowRoot.getElementById('modal-root');
+    if (root) {
+      root.innerHTML = '';
+    }
+  }
+
+  renderModal() {
+    const root = this.shadowRoot.getElementById('modal-root');
+    if (!root || !this._modal) {
+      return;
+    }
+    const enabledModels = this._models.filter((m) => m.enabled);
+    const { kind, payload } = this._modal;
+
+    if (kind === 'new-project') {
+      const firstId = enabledModels[0]?.id || '';
+      const secondId = enabledModels[1]?.id || firstId;
+      const thirdId = enabledModels[2]?.id || firstId;
+      root.innerHTML = `
+        <div class="modal-backdrop" id="backdrop">
+          <div class="modal">
+            <h3>Create project</h3>
+            <form id="modal-form">
+              <div class="field">
+                <label>Project name</label>
+                <input type="text" name="name" required placeholder="e.g. Payments service">
+              </div>
+              <div class="field">
+                <label>Description</label>
+                <textarea name="description" placeholder="High-level goal of this project"></textarea>
+              </div>
+              <div class="field">
+                <label>Default overview plan title</label>
+                <input type="text" name="initialPlanTitle" value="Overview plan">
+              </div>
+              <div class="field">
+                <label>Overview plan summary</label>
+                <textarea name="initialPlanSummary" placeholder="Architecture notes, milestones, and deliverables"></textarea>
+              </div>
+              <div class="field">
+                <label>Priority levels (1&ndash;10, default 3: P0, P1, P2)</label>
+                <input type="number" name="priorityLevels" min="1" max="10" value="3" required>
+              </div>
+              <div class="field">
+                <label>Orchestrator model (select 1)</label>
+                <select name="orchestratorModelId" required>
+                  ${enabledModels.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === firstId ? 'selected' : ''}>${escapeHtml(m.displayName)} (${escapeHtml(m.provider)})</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label>Coder models (select 1 or more)</label>
+                <div class="chips">
+                  ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="coderModelIds" value="${escapeHtml(m.id)}" ${m.id === secondId ? 'checked' : ''}> ${escapeHtml(m.displayName)}</label>`).join('')}
+                </div>
+              </div>
+              <div class="field">
+                <label>Reviewer models (select 1 or more)</label>
+                <div class="chips">
+                  ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="reviewerModelIds" value="${escapeHtml(m.id)}" ${m.id === thirdId ? 'checked' : ''}> ${escapeHtml(m.displayName)}</label>`).join('')}
+                </div>
+              </div>
+              <div class="modal-actions">
+                <button type="button" class="btn-secondary" id="cancel-modal">Cancel</button>
+                <button type="submit" class="btn-primary">Create project</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      this._wireModalClose(root);
+      root.querySelector('#modal-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        try {
+          const created = await api.createProject({
+            name: form.name.value,
+            description: form.description.value,
+            initialPlanTitle: form.initialPlanTitle.value,
+            initialPlanSummary: form.initialPlanSummary.value,
+            priorityLevels: Number(form.priorityLevels.value),
+            orchestratorModelId: form.orchestratorModelId.value,
+            coderModelIds: [...form.querySelectorAll('input[name="coderModelIds"]:checked')].map((el) => el.value),
+            reviewerModelIds: [...form.querySelectorAll('input[name="reviewerModelIds"]:checked')].map((el) => el.value)
+          });
+          this._selectedProjectId = created.project.id;
+          this._selectedPlanId = created.defaultPlan.id;
+          this.closeModal();
+          this.showToast(`Created project '${created.project.name}'`, 'success');
+          await this.refreshActiveState();
+        } catch (err) {
+          this.showToast(err.message, 'error');
+        }
+      });
+      return;
+    }
+
+    if (kind === 'new-plan' || kind === 'edit-plan') {
+      const isEdit = kind === 'edit-plan';
+      const plan = isEdit ? payload : null;
+      root.innerHTML = `
+        <div class="modal-backdrop" id="backdrop">
+          <div class="modal">
+            <h3>${isEdit ? 'Plan settings' : 'Add overview plan'}</h3>
+            <form id="modal-form">
+              <div class="field">
+                <label>Plan title</label>
+                <input type="text" name="title" required value="${escapeHtml(plan?.title || '')}" placeholder="e.g. Phase 2: Hardening">
+              </div>
+              <div class="field">
+                <label>Overview summary</label>
+                <textarea name="summaryMarkdown">${escapeHtml(plan?.summaryMarkdown || '')}</textarea>
+              </div>
+              <div class="field">
+                <label>Priority levels (1&ndash;10, default 3)</label>
+                <input type="number" name="priorityLevels" min="1" max="10" value="${plan?.priorityLevels ?? 3}" required>
+                <div class="hint">Tiers are numbered P0 (highest) through P(N-1).</div>
+              </div>
+              <div class="modal-actions">
+                <button type="button" class="btn-secondary" id="cancel-modal">Cancel</button>
+                <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Create plan'}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      this._wireModalClose(root);
+      root.querySelector('#modal-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        try {
+          if (isEdit) {
+            await api.updatePlan(plan.id, {
+              title: form.title.value,
+              summaryMarkdown: form.summaryMarkdown.value,
+              priorityLevels: Number(form.priorityLevels.value)
+            });
+            this.showToast('Updated overview plan', 'success');
+          } else {
+            const created = await api.createPlan(this._selectedProjectId, {
+              title: form.title.value,
+              summaryMarkdown: form.summaryMarkdown.value,
+              priorityLevels: Number(form.priorityLevels.value)
+            });
+            this._selectedPlanId = created.id;
+            this.showToast(`Created plan '${created.title}'`, 'success');
+          }
+          this.closeModal();
+          await this.refreshActiveState();
+        } catch (err) {
+          this.showToast(err.message, 'error');
+        }
+      });
+      return;
+    }
+
+    if (kind === 'new-task') {
+      const levels = this._snapshot?.plan?.priorityLevels ?? 3;
+      const defaultPriority = payload?.priority || 'P0';
+      const options = Array.from({ length: levels }, (_, i) => `P${i}`);
+      root.innerHTML = `
+        <div class="modal-backdrop" id="backdrop">
+          <div class="modal">
+            <h3>Add task</h3>
+            <form id="modal-form">
+              <div class="field">
+                <label>Task title</label>
+                <input type="text" name="title" required placeholder="e.g. Implement rate limiter">
+              </div>
+              <div class="field">
+                <label>Description</label>
+                <textarea name="description" placeholder="Acceptance criteria and implementation notes"></textarea>
+              </div>
+              <div class="field">
+                <label>Priority tier</label>
+                <select name="priority">
+                  ${options.map((p) => `<option value="${p}" ${p === defaultPriority ? 'selected' : ''}>${p}</option>`).join('')}
+                </select>
+                <div class="hint">Adding a higher-priority task automatically moves running lower-priority tasks to BLOCKED until this tier is approved.</div>
+              </div>
+              <div class="modal-actions">
+                <button type="button" class="btn-secondary" id="cancel-modal">Cancel</button>
+                <button type="submit" class="btn-primary">Add task</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      this._wireModalClose(root);
+      root.querySelector('#modal-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        try {
+          const result = await api.createTask(this._selectedPlanId, {
+            title: form.title.value,
+            description: form.description.value,
+            priority: form.priority.value
+          });
+          const preemptMsg = result.preemptedTasks.length > 0
+            ? ` (preempted ${result.preemptedTasks.length} lower-priority task(s) to BLOCKED)`
+            : '';
+          this.closeModal();
+          this.showToast(`Created ${result.task.priority.label || form.priority.value} task${preemptMsg}`, 'success');
+          await this.refreshActiveState();
+        } catch (err) {
+          this.showToast(err.message, 'error');
+        }
+      });
+      return;
+    }
+
+    if (kind === 'models') {
+      root.innerHTML = `
+        <div class="modal-backdrop" id="backdrop">
+          <div class="modal">
+            <h3>Model catalog</h3>
+            <div id="model-list">
+              ${this._models.map((m) => `
+                <div class="model-row">
+                  <div>
+                    <strong>${escapeHtml(m.displayName)}</strong> (${escapeHtml(m.provider)})
+                    <div class="model-id">${escapeHtml(m.id)}</div>
+                  </div>
+                  <button type="button" class="btn-secondary toggle-model" data-id="${escapeHtml(m.id)}" data-enabled="${m.enabled}">
+                    ${m.enabled ? 'Disable' : 'Enable'}
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+            <form id="add-model-form" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-subtle);">
+              <div class="field">
+                <label>Register new model ID</label>
+                <input type="text" name="id" required placeholder="e.g. deepseek-r1-local">
+              </div>
+              <div class="field">
+                <label>Display name</label>
+                <input type="text" name="displayName" required placeholder="e.g. DeepSeek R1 (Local)">
+              </div>
+              <div class="field">
+                <label>Provider</label>
+                <input type="text" name="provider" required placeholder="e.g. Ollama, Anthropic, Google, OpenAI">
+              </div>
+              <div class="modal-actions">
+                <button type="button" class="btn-secondary" id="cancel-modal">Close</button>
+                <button type="submit" class="btn-primary">Register model</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      this._wireModalClose(root);
+      root.querySelectorAll('.toggle-model').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const nextEnabled = btn.dataset.enabled !== 'true';
+          try {
+            await api.updateModel(btn.dataset.id, { enabled: nextEnabled });
+            this._models = await api.listModels(true);
+            this.renderModal();
+            this.syncMain();
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          }
+        });
+      });
+      root.querySelector('#add-model-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        try {
+          await api.registerModel({
+            id: form.id.value,
+            displayName: form.displayName.value,
+            provider: form.provider.value
+          });
+          this._models = await api.listModels(true);
+          this.showToast(`Registered model '${form.id.value}'`, 'success');
+          this.renderModal();
+          this.syncMain();
+        } catch (err) {
+          this.showToast(err.message, 'error');
+        }
+      });
+    }
+  }
+
+  _wireModalClose(root) {
+    root.querySelector('#cancel-modal')?.addEventListener('click', () => this.closeModal());
+    root.querySelector('#backdrop')?.addEventListener('click', (e) => {
+      if (e.target.id === 'backdrop') {
+        this.closeModal();
+      }
+    });
+  }
+}
+
+customElements.define('dashboard-app', DashboardApp);
