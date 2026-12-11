@@ -2,6 +2,7 @@ package com.aidashboard.service;
 
 import com.aidashboard.core.PriorityGatePolicy;
 import com.aidashboard.core.TeamConfigPolicy;
+import com.aidashboard.domain.BlockedReason;
 import com.aidashboard.domain.Blueprint;
 import com.aidashboard.domain.BlueprintId;
 import com.aidashboard.domain.BlueprintStatus;
@@ -14,6 +15,7 @@ import com.aidashboard.domain.ProjectStatus;
 import com.aidashboard.domain.ProjectSummary;
 import com.aidashboard.domain.ResourceNotFoundException;
 import com.aidashboard.domain.Task;
+import com.aidashboard.domain.TaskStatus;
 import com.aidashboard.domain.TeamConfig;
 import com.aidashboard.domain.TeamScopeType;
 import com.aidashboard.persistence.BlueprintStore;
@@ -125,6 +127,10 @@ public final class ProjectService
             final int completionPercent = totalTasks == 0
                     ? 0
                     : ( int ) Math.round( ( completedTasks * 100.0 ) / totalTasks );
+            final int awaitingUserInputCount = ( int ) allTasks.stream()
+                    .filter( task -> task.status() == TaskStatus.BLOCKED
+                            && task.blockedReason() == BlockedReason.AWAITING_USER_INPUT )
+                    .count();
             String activePriorityTier = null;
             if( defaultBlueprintId != null )
             {
@@ -143,7 +149,8 @@ public final class ProjectService
                     totalTasks,
                     completedTasks,
                     completionPercent,
-                    activePriorityTier ) );
+                    activePriorityTier,
+                    awaitingUserInputCount ) );
         }
         return List.copyOf( summaries );
     }

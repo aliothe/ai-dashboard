@@ -62,7 +62,8 @@ class McpAndUiIntegrationTest
         assertTrue( toolNames.containsAll( List.of(
                 "list_models", "sync_available_models", "list_projects", "create_project", "get_team_config", "get_model_telemetry",
                 "list_blueprints", "create_blueprint", "get_blueprint",
-                "create_task", "update_task", "claim_next_task", "submit_for_review", "approve_task", "request_changes" ) ) );
+                "create_task", "update_task", "claim_next_task", "submit_for_review", "approve_task", "request_changes",
+                "block_task", "request_user_input" ) ) );
 
         // 1b. Harness syncs its available models over MCP and they immediately appear in UI catalog
         final String syncedModelId = "agy-pro-" + java.util.UUID.randomUUID();
@@ -232,6 +233,27 @@ class McpAndUiIntegrationTest
                 .response();
         final JsonNode uiTelemetry = MAPPER.readTree( uiTelemetryResp.asString() );
         assertTrue( uiTelemetry.isArray() && uiTelemetry.size() >= 2 );
+
+        // 11. Verify passive harness approval hook endpoints record and clear pending file-edit approvals
+        final String toolCallId = "tool-" + java.util.UUID.randomUUID();
+        RestAssured.given()
+                .contentType( "application/json" )
+                .body( MAPPER.writeValueAsString( Map.of(
+                        "toolCallId", toolCallId,
+                        "conversationId", "conv-test",
+                        "toolName", "edit_file",
+                        "target", "/repo/src/main.cpp",
+                        "workspacePath", "/repo",
+                        "modelName", "gemini-4-neon-high" ) ) )
+                .post( "/ui/api/harness/approvals/start" )
+                .then()
+                .statusCode( 200 );
+        RestAssured.given()
+                .contentType( "application/json" )
+                .body( MAPPER.writeValueAsString( Map.of( "toolCallId", toolCallId ) ) )
+                .post( "/ui/api/harness/approvals/end" )
+                .then()
+                .statusCode( 200 );
     }
 
     private String initializeMcpSession() throws Exception

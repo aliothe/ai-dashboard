@@ -32,6 +32,7 @@ class ObservabilityPolicySpec extends Specification
         Task staleRunning = task( TaskStatus.IN_PROGRESS, BlockedReason.NONE, "coder-1", "claude-sonnet-4", null, null, T0 )
         Task freshRunning = task( TaskStatus.IN_PROGRESS, BlockedReason.NONE, "coder-2", "claude-sonnet-4", null, null, now.minusSeconds( 60 ) )
         Task manualBlocked = task( TaskStatus.BLOCKED, BlockedReason.MANUAL, "coder-1", "claude-sonnet-4", null, null, T0 )
+        Task waitingOnUser = task( TaskStatus.BLOCKED, BlockedReason.AWAITING_USER_INPUT, "coder-1", "claude-sonnet-4", null, null, T0 )
         Task bouncingTask = task( TaskStatus.TODO, BlockedReason.NONE, "coder-1", "claude-sonnet-4", null, null, now.minusSeconds( 30 ) )
 
         List<TaskEvent> events = [
@@ -42,17 +43,18 @@ class ObservabilityPolicySpec extends Specification
         when:
         BlueprintAttentionSummary summary = ObservabilityPolicy.evaluateBlueprintAttention(
                 activeBlueprint,
-                [ staleRunning, freshRunning, manualBlocked, bouncingTask ],
+                [ staleRunning, freshRunning, manualBlocked, waitingOnUser, bouncingTask ],
                 events,
                 now,
                 Duration.ofMinutes( 15 ) )
 
         then:
         !summary.awaitingBlueprintApproval()
+        summary.awaitingUserInputTaskIds() == [ waitingOnUser.id() ]
         summary.staleTaskIds() == [ staleRunning.id() ]
         summary.manualBlockedTaskIds() == [ manualBlocked.id() ]
         summary.reviewLoopTaskIds() == [ bouncingTask.id() ]
-        summary.needsHumanCount() == 3
+        summary.needsHumanCount() == 4
         summary.taskHealth()[ staleRunning.id() ].stale()
         summary.taskHealth()[ staleRunning.id() ].idleSeconds() == 1500L
         !summary.taskHealth()[ freshRunning.id() ].stale()

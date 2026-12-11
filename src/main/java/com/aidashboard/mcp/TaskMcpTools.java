@@ -1,6 +1,7 @@
 package com.aidashboard.mcp;
 
 import com.aidashboard.domain.AgentRole;
+import com.aidashboard.domain.BlockedReason;
 import com.aidashboard.domain.BlueprintId;
 import com.aidashboard.domain.DomainValidationException;
 import com.aidashboard.domain.Priority;
@@ -259,25 +260,54 @@ public final class TaskMcpTools
     }
 
     /**
-     * Marks an {@code IN_PROGRESS} or {@code TODO} task as manually {@code BLOCKED}.
+     * Marks an {@code IN_PROGRESS} or {@code TODO} task as {@code BLOCKED} (either {@code MANUAL} or
+     * {@code AWAITING_USER_INPUT}).
      *
      * @param taskId task ID
      * @param agentId agent identifier
-     * @param role agent role ({@code CODER} or {@code ORCHESTRATOR})
+     * @param role agent role ({@code CODER}, {@code REVIEWER}, or {@code ORCHESTRATOR})
      * @param modelId authorized model ID
-     * @param reason blocking explanation
+     * @param reason blocking explanation or question
+     * @param awaitingUserInput optional flag; when {@code true}, sets {@link BlockedReason#AWAITING_USER_INPUT}
      * @return updated {@link Task}
      */
-    @Tool( name = "block_task", description = "Mark a task as manually BLOCKED with an explanation." )
+    @Tool( name = "block_task", description = "Mark a task as BLOCKED with an explanation. Set awaitingUserInput=true (or call request_user_input) when waiting on a human decision or answer." )
     public Task blockTask(
             @ToolArg( description = "Task ID." ) final String taskId,
             @ToolArg( description = "Agent instance ID." ) final String agentId,
             @ToolArg( description = "Agent role: CODER, REVIEWER, or ORCHESTRATOR." ) final String role,
             @ToolArg( description = "Authorized model ID for the given role." ) final String modelId,
-            @ToolArg( description = "Explanation of why the task is blocked." ) final String reason )
+            @ToolArg( description = "Explanation of why the task is blocked (or question for the user)." ) final String reason,
+            @ToolArg( description = "Optional flag: set true when blocked waiting on user input (defaults to false)." ) final Optional<Boolean> awaitingUserInput )
+    {
+        final BlockedReason blockedReason = Boolean.TRUE.equals( awaitingUserInput.orElse( false ) )
+                ? BlockedReason.AWAITING_USER_INPUT
+                : BlockedReason.MANUAL;
+        return McpToolExecutor.run( () -> workflowService.blockTask(
+                TaskId.parse( taskId ), agentId, parseRole( role ), modelId, blockedReason, reason ) );
+    }
+
+    /**
+     * Flags a task as {@code BLOCKED (AWAITING_USER_INPUT)} with a specific question or decision request so the
+     * dashboard highlights it for the user immediately.
+     *
+     * @param taskId task ID
+     * @param agentId agent identifier
+     * @param role agent role ({@code CODER}, {@code REVIEWER}, or {@code ORCHESTRATOR})
+     * @param modelId authorized model ID
+     * @param question clear question, permission request, or decision needed from the user
+     * @return updated {@link Task} in {@code BLOCKED (AWAITING_USER_INPUT)}
+     */
+    @Tool( name = "request_user_input", description = "Pause a task as BLOCKED (AWAITING_USER_INPUT) with a clear question so the dashboard highlights that the agent is waiting on user input." )
+    public Task requestUserInput(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Agent instance ID." ) final String agentId,
+            @ToolArg( description = "Agent role: CODER, REVIEWER, or ORCHESTRATOR." ) final String role,
+            @ToolArg( description = "Authorized model ID for the given role." ) final String modelId,
+            @ToolArg( description = "Specific question, choice, or approval needed from the user." ) final String question )
     {
         return McpToolExecutor.run( () -> workflowService.blockTask(
-                TaskId.parse( taskId ), agentId, parseRole( role ), modelId, reason ) );
+                TaskId.parse( taskId ), agentId, parseRole( role ), modelId, BlockedReason.AWAITING_USER_INPUT, question ) );
     }
 
     /**

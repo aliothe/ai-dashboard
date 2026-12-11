@@ -12,7 +12,7 @@ You can use this local-first dashboard and MCP control plane to organize AI-driv
 - **MCP-only agent interface**: AI agents and external harnesses interact exclusively over the local Quarkus MCP Streamable HTTP endpoint (`http://127.0.0.1:8080/mcp`).
 - **Blueprint lifecycle controls**: New blueprints default to `DRAFT` so the Orchestrator can populate tasks while Coders wait for your **Approve & start blueprint** click. Pause or resume claiming at any time, archive finished blueprints, and use **Copy Orchestrator brief** for one-click agent handoff.
 - **Human-in-the-loop intervention**: Edit or reprioritize tasks directly in the detail drawer (preserving preemption and tier-unlock invariants), post human guidance comments for agents, answer and unblock manual blockers inline, release crashed agent claims, or approve/request changes directly as a human reviewer.
-- **Observability and model telemetry**: Surface a **Needs human attention** bar for draft approvals, manual blockers, stale claims (configurable via `dashboard.stale-claim-minutes`), and review loops (`>= 2` rejections), display structured submission evidence (branch/commit, changed files, test summaries), and inspect per-model first-pass approval metrics.
+- **Observability and model telemetry**: Surface a **Needs human attention** bar for draft approvals, tasks **Waiting on you** (`AWAITING_USER_INPUT`), manual blockers, stale claims (configurable via `dashboard.stale-claim-minutes`), and review loops (`>= 2` rejections), display automatic active coding/review durations and structured submission evidence, show live **Action needed in Antigravity** alerts (and a `(!)` tab badge) for pending file-edit or command approvals via passive hooks, and inspect per-model first-pass approval and speed metrics.
 - **Local Web Components UI**: Runs directly from Quarkus static resources in dark mode by default (with a theme toggle) and streams real-time updates over Server-Sent Events (`/ui/api/events`).
 
 ## Prerequisites
@@ -20,6 +20,7 @@ You can use this local-first dashboard and MCP control plane to organize AI-driv
 - **Java 25** (`java -version`)
 - **Modern web browser** supporting native ES modules, Web Components, and Server-Sent Events
 - **MCP-compatible agent harness** (optional for browsing the UI, required for agent execution; for example, the Antigravity CLI `agy` with Streamable HTTP MCP support)
+- **Python 3** (optional; required only if you enable the passive Antigravity approval-tracking hook in `scripts/antigravity-hook-bridge.py`)
 - No global Gradle or Node.js installation is required; use the included Gradle Wrapper (`./gradlew`).
 
 ## Run locally
@@ -90,7 +91,51 @@ mkdir -p ~/.gemini/config/skills
 ln -s /path/to/ai-dashboard/.agents/skills/ai-dashboard ~/.gemini/config/skills/ai-dashboard
 ```
 
-### 3. Start a session from another project directory
+### 3. (Optional) Show Antigravity file-edit permission prompts in the dashboard UI
+
+When Antigravity pauses mid-tool-call waiting for you to allow a file edit (`edit_file` / `write_file`) or command (`run_command`), the agent itself cannot invoke an MCP tool. To surface those pending prompts live in the dashboard (with a pulsing **Action needed in Antigravity** banner and a `(!)` browser tab indicator), register the included passive hook script [scripts/antigravity-hook-bridge.py](scripts/antigravity-hook-bridge.py) in `~/.gemini/config/hooks.json`:
+
+```json
+{
+  "ai-dashboard-approval-tracker": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /path/to/ai-dashboard/scripts/antigravity-hook-bridge.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /path/to/ai-dashboard/scripts/antigravity-hook-bridge.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 /path/to/ai-dashboard/scripts/antigravity-hook-bridge.py",
+        "timeout": 5
+      }
+    ]
+  }
+}
+```
+
+The hook always prints `{}` and fails open silently if the dashboard is not running, so it never alters Antigravity's permission model. The `"timeout": 5` setting applies only to the brief localhost HTTP notification (typically ~30ms), not to how long you have to approve a prompt in Antigravity. Instant auto-approved edits finish within the 1.5-second grace window (`dashboard.approval-grace-ms`) and do not flicker in the UI. If you run the dashboard on a non-default port, set `AI_DASHBOARD_URL` in your environment (defaults to `http://127.0.0.1:8080`). Start a new Antigravity session after editing `~/.gemini/config/hooks.json` so the hooks take effect.
+
+### 4. Start a session from another project directory
 
 1. Ensure the dashboard is running locally (`./gradlew quarkusDev` or `quarkus-run.jar`) and open `http://127.0.0.1:8080`.
 2. Start Antigravity inside your target repository (using your chosen Orchestrator model, for example `agy --model gemini-pro-orchestrator-neon`) and **start with `/swarm`** so Antigravity natively runs model-pinned **Coder** and **Reviewer** workers in parallel across all priority tiers.
@@ -131,7 +176,8 @@ ln -s /path/to/ai-dashboard/.agents/skills/ai-dashboard ~/.gemini/config/skills/
 | `submit_for_review` | Move an `IN_PROGRESS` task to `IN_REVIEW` with optional structured evidence (`branchOrCommit`, `changedFiles`, `testCommand`, `testSummary`, `diffSummary`). |
 | `approve_task` | Approve an `IN_REVIEW` task as a configured `REVIEWER` model, unlocking the next tier and returning preempted tasks to `TODO`. |
 | `request_changes` | Return an `IN_REVIEW` task to `TODO` with feedback while keeping lower priority tiers locked. |
-| `block_task` | Mark a task as manually `BLOCKED` with an explanation. |
+| `block_task` | Mark a task as `BLOCKED` (`MANUAL` or `AWAITING_USER_INPUT`) with an explanation. |
+| `request_user_input` | Mark a task as `BLOCKED (AWAITING_USER_INPUT)` with a clear question so the dashboard highlights **Waiting on you** on the task card, attention bar, and project sidebar. |
 | `cancel_task` | Cancel a non-terminal task as the Orchestrator, triggering tier-unlock checks. |
 | `get_task_events` | Retrieve the chronological audit trail for a task. |
 

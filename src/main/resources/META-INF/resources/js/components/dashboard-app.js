@@ -1,8 +1,9 @@
 import { api } from '../api-client.js';
 import { DashboardEventClient } from '../event-store.js';
-import { escapeHtml } from '../utils.js';
+import { escapeHtml, formatDuration } from '../utils.js';
 
 const THEME_STORAGE_KEY = 'ai-dashboard-theme';
+const BASE_DOCUMENT_TITLE = 'AI Agent Progress Dashboard';
 
 /**
  * Top-level shell managing state, dark-mode default theme, live SSE updates, modals, and dashboard layout.
@@ -21,6 +22,8 @@ class DashboardApp extends HTMLElement {
     this._selectedTask = null;
     this._selectedTaskEvents = [];
     this._activity = [];
+    this._harnessApprovals = [];
+    this._approvalTicker = null;
     this._sseConnected = false;
     this._toast = null;
     this._toastTimer = null;
@@ -39,17 +42,20 @@ class DashboardApp extends HTMLElement {
 
   disconnectedCallback() {
     this._eventClient.disconnect();
+    clearInterval(this._approvalTicker);
   }
 
   async loadInitialData() {
     try {
-      const [models, projects, recentEvents] = await Promise.all([
+      const [models, projects, recentEvents, harnessApprovals] = await Promise.all([
         api.listModels(true),
         api.listProjects(),
-        api.getRecentActivity(35)
+        api.getRecentActivity(35),
+        api.listHarnessApprovals()
       ]);
       this._models = models;
       this._projects = projects;
+      this._harnessApprovals = harnessApprovals || [];
       this._activity = recentEvents.map((ev) => ({
         type: ev.eventType,
         summary: `${ev.agentRole}${ev.modelId ? ` (${ev.modelId})` : ''}: ${ev.message}`,
@@ -92,12 +98,14 @@ class DashboardApp extends HTMLElement {
 
   async refreshActiveState() {
     try {
-      const [models, projects] = await Promise.all([
+      const [models, projects, harnessApprovals] = await Promise.all([
         api.listModels(true),
-        api.listProjects()
+        api.listProjects(),
+        api.listHarnessApprovals()
       ]);
       this._models = models;
       this._projects = projects;
+      this._harnessApprovals = harnessApprovals || [];
       if (this._selectedProjectId && projects.some((p) => p.project.id === this._selectedProjectId)) {
         await this.loadProjectBlueprints(this._selectedProjectId, true);
       } else if (projects.length > 0) {
@@ -364,8 +372,8 @@ class DashboardApp extends HTMLElement {
 
   _classifyEvent(type) {
     const upper = String(type || '').toUpperCase();
-    if (upper.includes('UNLOCK') || upper.includes('APPROVED')) return 'unlock';
-    if (upper.includes('PREEMPT') || upper.includes('BLOCK')) return 'preempt';
+    if (upper.includes('UNLOCK') || upper.includes('APPROVED') || upper.includes('RESOLVED')) return 'unlock';
+    if (upper.includes('APPROVAL_PENDING') || upper.includes('AWAITING_USER_INPUT') || upper.includes('PREEMPT') || upper.includes('BLOCK')) return 'preempt';
     if (upper.includes('REVIEW')) return 'review';
     return '';
   }
@@ -536,6 +544,77 @@ class DashboardApp extends HTMLElement {
           cursor: pointer;
         }
         .attention-btn:hover { border-color: var(--accent-primary); }
+        .attention-btn.input-needed {
+          background: var(--accent-warning-bg);
+          border-color: var(--accent-warning);
+          color: var(--accent-warning);
+        }
+        .harness-approval-banner {
+          background: var(--accent-warning-bg);
+          border: 2px solid var(--accent-warning);
+          border-radius: var(--radius-md);
+          padding: 12px 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          box-shadow: var(--shadow-sm);
+        }
+        .harness-approval-head {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 13px;
+          font-weight: 700;
+          color: var(--accent-warning);
+        }
+        .pulse-dot {
+          width: 9px;
+          height: 9px;
+          border-radius: 50%;
+          background: var(--accent-warning);
+          animation: harness-pulse 1.4s infinite;
+          flex-shrink: 0;
+        }
+        @keyframes harness-pulse {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.35; transform: scale(0.8); }
+        }
+        .harness-approval-row {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 7px 10px;
+          border-radius: var(--radius-sm);
+          background: var(--bg-surface);
+          border: 1px solid var(--border-subtle);
+          font-size: 12px;
+        }
+        .harness-approval-meta {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px;
+        }
+        .harness-tool-pill {
+          font-family: var(--font-mono);
+          font-size: 11px;
+          font-weight: 700;
+          padding: 2px 7px;
+          border-radius: 4px;
+          background: var(--accent-warning-bg);
+          color: var(--accent-warning);
+        }
+        .harness-target {
+          font-family: var(--font-mono);
+          color: var(--text-primary);
+          word-break: break-all;
+        }
+        .harness-sub {
+          font-size: 11px;
+          color: var(--text-muted);
+        }
         .toast {
           position: fixed;
           bottom: 18px;
@@ -695,6 +774,80 @@ class DashboardApp extends HTMLElement {
     }
     this.syncMain();
     this.syncDrawer();
+    this.syncDocumentTitle();
+    this.syncApprovalTicker();
+  }
+
+  syncDocumentTitle() {
+    const pendingApprovals = this._harnessApprovals.length;
+    const waitingTasks = this._projects.reduce((sum, p) => sum + (p.awaitingUserInputCount || 0), 0);
+    if (pendingApprovals > 0) {
+      document.title = `(!) Approve ${pendingApprovals} action${pendingApprovals === 1 ? '' : 's'} — ${BASE_DOCUMENT_TITLE}`;
+    } else if (waitingTasks > 0) {
+      document.title = `(!) ${waitingTasks} waiting on you — ${BASE_DOCUMENT_TITLE}`;
+    } else {
+      document.title = BASE_DOCUMENT_TITLE;
+    }
+  }
+
+  syncApprovalTicker() {
+    clearInterval(this._approvalTicker);
+    if (this._harnessApprovals.length > 0) {
+      this._approvalTicker = setInterval(() => {
+        const els = this.shadowRoot.querySelectorAll('[data-approval-started]');
+        const nowMs = Date.now();
+        els.forEach((el) => {
+          const startedMs = Date.parse(el.dataset.approvalStarted);
+          if (!Number.isNaN(startedMs)) {
+            el.textContent = formatDuration(Math.max(0, Math.floor((nowMs - startedMs) / 1000)));
+          }
+        });
+      }, 1000);
+    }
+  }
+
+  _buildHarnessApprovalBanner() {
+    if (!this._harnessApprovals || this._harnessApprovals.length === 0) {
+      return null;
+    }
+    const banner = document.createElement('div');
+    banner.className = 'harness-approval-banner';
+    const nowMs = Date.now();
+    const rowsHtml = this._harnessApprovals.map((item) => {
+      const startedMs = Date.parse(item.startedAt);
+      const elapsedSec = Number.isNaN(startedMs) ? 0 : Math.max(0, Math.floor((nowMs - startedMs) / 1000));
+      const isFileEdit = item.toolName === 'edit_file' || item.toolName === 'write_file';
+      const label = isFileEdit ? 'File edit awaiting approval' : 'Tool awaiting approval';
+      const workspaceName = item.workspacePath ? item.workspacePath.split('/').filter(Boolean).pop() : '';
+      return `
+        <div class="harness-approval-row">
+          <div class="harness-approval-meta">
+            <span class="harness-tool-pill">${escapeHtml(item.toolName)}</span>
+            <span class="harness-target">${escapeHtml(item.target || label)}</span>
+            <span class="harness-sub">${escapeHtml(label)}${workspaceName ? ` · ${escapeHtml(workspaceName)}` : ''}${item.modelName ? ` · ${escapeHtml(item.modelName)}` : ''} · <span data-approval-started="${escapeHtml(item.startedAt)}">${escapeHtml(formatDuration(elapsedSec))}</span></span>
+          </div>
+          <button class="attention-btn" data-dismiss-approval="${escapeHtml(item.toolCallId)}">Dismiss</button>
+        </div>
+      `;
+    }).join('');
+    banner.innerHTML = `
+      <div class="harness-approval-head">
+        <span class="pulse-dot"></span>
+        <span>Action needed in Antigravity (${this._harnessApprovals.length}) &mdash; approve or deny in your terminal</span>
+      </div>
+      ${rowsHtml}
+    `;
+    banner.querySelectorAll('[data-dismiss-approval]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api.dismissHarnessApproval(btn.dataset.dismissApproval);
+          await this.refreshActiveState();
+        } catch (err) {
+          this.showToast(err.message, 'error');
+        }
+      });
+    });
+    return banner;
   }
 
   syncMain() {
@@ -703,18 +856,28 @@ class DashboardApp extends HTMLElement {
       return;
     }
     if (!this._snapshot) {
-      main.innerHTML = `
-        <div class="empty-state">
+      main.innerHTML = '';
+      const approvalBanner = this._buildHarnessApprovalBanner();
+      if (approvalBanner) {
+        main.appendChild(approvalBanner);
+      }
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.innerHTML = `
           <h2>Welcome to your local AI dashboard</h2>
           <p>Create a project to select your Orchestrator, Coder, and Reviewer models, configure priority levels, and connect MCP agents.</p>
           <button class="btn-primary" id="empty-new-project">Create first project</button>
-        </div>
       `;
-      main.querySelector('#empty-new-project')?.addEventListener('click', () => this.openModal('new-project'));
+      empty.querySelector('#empty-new-project')?.addEventListener('click', () => this.openModal('new-project'));
+      main.appendChild(empty);
       return;
     }
 
     main.innerHTML = '';
+    const approvalBanner = this._buildHarnessApprovalBanner();
+    if (approvalBanner) {
+      main.appendChild(approvalBanner);
+    }
     const blueprintHeader = document.createElement('blueprint-header');
     blueprintHeader.data = { snapshot: this._snapshot, blueprints: this._blueprints };
     main.appendChild(blueprintHeader);
@@ -740,6 +903,10 @@ class DashboardApp extends HTMLElement {
       const buttons = [];
       if (attention.awaitingBlueprintApproval) {
         buttons.push(`<button class="attention-btn" data-approve-now="true">Approve draft blueprint</button>`);
+      }
+      for (const id of (attention.awaitingUserInputTaskIds || [])) {
+        const task = taskById.get(id);
+        if (task) buttons.push(`<button class="attention-btn input-needed" data-jump-task="${escapeHtml(id)}">Waiting on you: ${escapeHtml(task.title)}</button>`);
       }
       for (const id of attention.manualBlockedTaskIds) {
         const task = taskById.get(id);

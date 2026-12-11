@@ -75,6 +75,7 @@ public final class ObservabilityPolicy
         }
 
         final long staleSeconds = Math.max( 1L, staleThreshold.toSeconds() );
+        final List<TaskId> awaitingUserInputIds = new ArrayList<>();
         final List<TaskId> manualBlockedIds = new ArrayList<>();
         final List<TaskId> staleIds = new ArrayList<>();
         final List<TaskId> reviewLoopIds = new ArrayList<>();
@@ -96,7 +97,12 @@ public final class ObservabilityPolicy
             final TaskTiming timing = computeTaskTiming(
                     task, eventsByTask.getOrDefault( task.id(), List.of() ), now );
 
-            if( task.status() == TaskStatus.BLOCKED && task.blockedReason() == BlockedReason.MANUAL )
+            if( task.status() == TaskStatus.BLOCKED && task.blockedReason() == BlockedReason.AWAITING_USER_INPUT )
+            {
+                awaitingUserInputIds.add( task.id() );
+                distinctAttentionTasks.add( task.id() );
+            }
+            else if( task.status() == TaskStatus.BLOCKED && task.blockedReason() == BlockedReason.MANUAL )
             {
                 manualBlockedIds.add( task.id() );
                 distinctAttentionTasks.add( task.id() );
@@ -130,6 +136,7 @@ public final class ObservabilityPolicy
         return new BlueprintAttentionSummary(
                 needsHumanCount,
                 awaitingApproval,
+                awaitingUserInputIds,
                 manualBlockedIds,
                 staleIds,
                 reviewLoopIds,
@@ -325,12 +332,17 @@ public final class ObservabilityPolicy
                     }
                     submittedForReviewAt = ts;
                 }
-                case "PREEMPTED", "BLOCKED_MANUAL", "CLAIM_RELEASED" ->
+                case "PREEMPTED", "BLOCKED_MANUAL", "AWAITING_USER_INPUT", "CLAIM_RELEASED" ->
                 {
                     if( activeCodingStart != null )
                     {
                         codingSeconds += nonNegativeSeconds( activeCodingStart, ts );
                         activeCodingStart = null;
+                    }
+                    if( "AWAITING_USER_INPUT".equals( type ) && activeReviewStart != null )
+                    {
+                        reviewSeconds += nonNegativeSeconds( activeReviewStart, ts );
+                        activeReviewStart = null;
                     }
                 }
                 case "CLAIMED_FOR_REVIEW" ->

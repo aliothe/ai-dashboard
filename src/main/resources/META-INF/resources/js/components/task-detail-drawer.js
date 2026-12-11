@@ -35,7 +35,8 @@ class TaskDetailDrawer extends HTMLElement {
     }
 
     const canBlock = t.status === 'TODO' || t.status === 'IN_PROGRESS';
-    const canUnblock = t.status === 'BLOCKED' && t.blockedReason === 'MANUAL';
+    const isAwaitingInput = t.status === 'BLOCKED' && t.blockedReason === 'AWAITING_USER_INPUT';
+    const canUnblock = t.status === 'BLOCKED' && (t.blockedReason === 'MANUAL' || isAwaitingInput);
     const canRelease = t.status === 'IN_PROGRESS' || (t.status === 'IN_REVIEW' && Boolean(t.reviewerAgent));
     const canReview = t.status === 'IN_REVIEW';
     const canCancel = t.status !== 'DONE' && t.status !== 'CANCELLED';
@@ -72,12 +73,13 @@ class TaskDetailDrawer extends HTMLElement {
     ` : '';
 
     const unblockSection = canUnblock ? `
-      <form class="panel highlight-warn" id="unblock-form">
-        <h4 class="section-title">Answer blocker &amp; unblock</h4>
+      <form class="panel ${isAwaitingInput ? 'highlight-review' : 'highlight-warn'}" id="unblock-form">
+        <h4 class="section-title">${isAwaitingInput ? 'Waiting on your input' : 'Answer blocker &amp; unblock'}</h4>
+        ${isAwaitingInput && t.latestNote ? `<p class="desc" style="margin-bottom:10px; color:var(--text-primary);">${escapeHtml(t.latestNote)}</p>` : ''}
         <div class="field">
-          <textarea name="note" required placeholder="Answer the agent's question or describe how the blocker is resolved..."></textarea>
+          <textarea name="note" required placeholder="${isAwaitingInput ? 'Type your answer or decision for the agent...' : "Answer the agent's question or describe how the blocker is resolved..."}"></textarea>
         </div>
-        <button type="submit" class="btn success">Post answer &amp; return to TODO</button>
+        <button type="submit" class="btn success">${isAwaitingInput ? 'Send answer &amp; return to TODO' : 'Post answer &amp; return to TODO'}</button>
       </form>
     ` : '';
 

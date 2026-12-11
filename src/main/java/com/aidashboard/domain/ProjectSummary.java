@@ -15,6 +15,7 @@ import java.util.Objects;
  * @param completedTasks completed or cancelled tasks across all blueprints
  * @param completionPercent overall completion percentage ({@code 0..100})
  * @param activePriorityTier active priority tier of the default blueprint, or {@code null} if complete
+ * @param awaitingUserInputCount number of tasks across this project blocked waiting on user input
  */
 public record ProjectSummary(
         Project project,
@@ -24,11 +25,13 @@ public record ProjectSummary(
         int totalTasks,
         int completedTasks,
         int completionPercent,
-        String activePriorityTier )
+        String activePriorityTier,
+        int awaitingUserInputCount )
 {
     public ProjectSummary
     {
         Objects.requireNonNull( project, "project must not be null" );
         Objects.requireNonNull( team, "team must not be null" );
+        awaitingUserInputCount = Math.max( 0, awaitingUserInputCount );
     }
 }

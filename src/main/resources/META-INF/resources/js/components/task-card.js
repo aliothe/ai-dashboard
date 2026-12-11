@@ -27,6 +27,10 @@ class TaskCard extends HTMLElement {
     }
 
     const statusClass = t.status.toLowerCase();
+    const isAwaitingUserInput = t.status === 'BLOCKED' && t.blockedReason === 'AWAITING_USER_INPUT';
+    const awaitingInputBadge = isAwaitingUserInput
+      ? `<span class="badge awaiting-input"><span class="pulse-dot"></span>Waiting on you</span>`
+      : '';
     const preemptedBadge = (t.status === 'BLOCKED' && t.blockedReason === 'PREEMPTED_BY_HIGHER_PRIORITY')
       ? `<span class="badge preempted">Preempted by higher tier</span>`
       : '';
@@ -76,6 +80,10 @@ class TaskCard extends HTMLElement {
           transition: border-color 0.15s ease, transform 0.12s ease;
           opacity: ${this._locked ? '0.68' : '1'};
         }
+        .card.awaiting-input {
+          border-color: var(--accent-warning);
+          box-shadow: 0 0 0 1px var(--accent-warning-bg);
+        }
         .card:hover {
           border-color: var(--accent-primary);
           transform: translateY(-1px);
@@ -114,6 +122,42 @@ class TaskCard extends HTMLElement {
         .badge.cancelled { background: var(--border-subtle); color: var(--text-muted); text-decoration: line-through; }
         .badge.preempted { background: var(--accent-warning-bg); color: var(--accent-warning); }
         .badge.manual { background: var(--accent-danger-bg); color: var(--accent-danger); }
+        .badge.awaiting-input {
+          background: var(--accent-warning-bg);
+          color: var(--accent-warning);
+          border: 1px solid var(--accent-warning);
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+        }
+        .pulse-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: currentColor;
+          animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.4; transform: scale(0.8); }
+        }
+        .user-prompt-callout {
+          background: var(--accent-warning-bg);
+          border-left: 3px solid var(--accent-warning);
+          border-radius: var(--radius-sm);
+          padding: 7px 9px;
+          margin: 0 0 10px 0;
+          font-size: 12px;
+          color: var(--text-primary);
+        }
+        .user-prompt-callout strong {
+          color: var(--accent-warning);
+          display: block;
+          font-size: 10px;
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+          margin-bottom: 2px;
+        }
         .badge.stale { background: var(--accent-danger-bg); color: var(--accent-danger); }
         .badge.loop { background: var(--accent-warning-bg); color: var(--accent-warning); }
         .badge.duration {
@@ -184,10 +228,11 @@ class TaskCard extends HTMLElement {
           text-align: right;
         }
       </style>
-      <button class="card" id="open-task">
+      <button class="card ${isAwaitingUserInput ? 'awaiting-input' : ''}" id="open-task">
         <div class="top">
           <span class="title">${escapeHtml(t.title)}</span>
           <div class="badges">
+            ${awaitingInputBadge}
             <span class="badge ${statusClass}">${escapeHtml(statusLabel(t.status))}</span>
             ${durationBadge}
             ${preemptedBadge}
@@ -196,7 +241,9 @@ class TaskCard extends HTMLElement {
             ${loopBadge}
           </div>
         </div>
-        ${t.latestNote ? `<p class="note">${escapeHtml(t.latestNote)}</p>` : ''}
+        ${isAwaitingUserInput && t.latestNote
+          ? `<div class="user-prompt-callout"><strong>Needs your input</strong>${escapeHtml(t.latestNote)}</div>`
+          : (t.latestNote ? `<p class="note">${escapeHtml(t.latestNote)}</p>` : '')}
         ${evidenceStrip}
         ${(coderChip || reviewerChip) ? `<div class="agents">${coderChip}${reviewerChip}</div>` : ''}
         <div class="progress-wrap">

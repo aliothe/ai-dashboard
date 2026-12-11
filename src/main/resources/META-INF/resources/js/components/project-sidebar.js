@@ -26,11 +26,14 @@ class ProjectSidebar extends HTMLElement {
           const gatePill = summary.activePriorityTier
             ? `<span class="gate-pill">${escapeHtml(summary.activePriorityTier)} active</span>`
             : `<span class="gate-pill done">Complete</span>`;
+          const waitingPill = summary.awaitingUserInputCount > 0
+            ? `<span class="waiting-pill">${summary.awaitingUserInputCount} waiting on you</span>`
+            : '';
           return `
             <button class="project-item ${active}" data-project-id="${escapeHtml(p.id)}">
               <div class="row-top">
                 <span class="name">${escapeHtml(p.name)}</span>
-                ${gatePill}
+                <div class="pills">${waitingPill}${gatePill}</div>
               </div>
               <div class="meta">
                 <span class="orch">Orch: ${escapeHtml(summary.team.orchestratorModelId)}</span>
@@ -123,6 +126,22 @@ class ProjectSidebar extends HTMLElement {
           font-size: 14px;
           overflow: hidden;
           text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .pills {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          flex-shrink: 0;
+        }
+        .waiting-pill {
+          font-size: 10px;
+          font-weight: 700;
+          padding: 2px 6px;
+          border-radius: 999px;
+          background: var(--accent-warning-bg);
+          color: var(--accent-warning);
+          border: 1px solid var(--accent-warning);
           white-space: nowrap;
         }
         .gate-pill {

@@ -1,5 +1,6 @@
 package com.aidashboard.ui;
 
+import com.aidashboard.domain.BlockedReason;
 import com.aidashboard.domain.Blueprint;
 import com.aidashboard.domain.BlueprintId;
 import com.aidashboard.domain.BlueprintSnapshot;
@@ -321,14 +322,18 @@ public final class UiDashboardResource
         return switch( action )
         {
             case "BLOCK_MANUAL" -> taskWorkflowService.blockTask(
-                    parsedTaskId, HUMAN_ACTOR, null, null, note.isEmpty() ? "Blocked manually from dashboard" : note );
+                    parsedTaskId, HUMAN_ACTOR, null, null, BlockedReason.MANUAL,
+                    note.isEmpty() ? "Blocked manually from dashboard" : note );
+            case "AWAITING_USER_INPUT" -> taskWorkflowService.blockTask(
+                    parsedTaskId, HUMAN_ACTOR, null, null, BlockedReason.AWAITING_USER_INPUT,
+                    note.isEmpty() ? "Waiting on user input" : note );
             case "UNBLOCK_MANUAL" -> taskWorkflowService.unblockTaskManually( parsedTaskId, HUMAN_ACTOR, note );
             case "CANCEL" -> taskWorkflowService.cancelTask(
                     parsedTaskId, HUMAN_ACTOR, null, null, note.isEmpty() ? "Cancelled from dashboard" : note );
             case "REOPEN" -> taskWorkflowService.reopenTask( parsedTaskId, HUMAN_ACTOR, note );
             default -> throw new DomainValidationException(
                     "Unsupported task action: '" + request.action()
-                            + "'. Expected BLOCK_MANUAL, UNBLOCK_MANUAL, CANCEL, or REOPEN." );
+                            + "'. Expected BLOCK_MANUAL, AWAITING_USER_INPUT, UNBLOCK_MANUAL, CANCEL, or REOPEN." );
         };
     }
 

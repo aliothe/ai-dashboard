@@ -141,5 +141,11 @@ export const api = {
   },
   getRecentActivity(limit = 40) {
     return request(`/ui/api/activity?limit=${limit}`);
+  },
+  listHarnessApprovals() {
+    return request('/ui/api/harness/approvals');
+  },
+  dismissHarnessApproval(toolCallId) {
+    return request(`/ui/api/harness/approvals/${encodeURIComponent(toolCallId)}`, { method: 'DELETE' });
   }
 };

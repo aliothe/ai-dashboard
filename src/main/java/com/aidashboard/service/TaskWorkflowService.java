@@ -789,7 +789,36 @@ public final class TaskWorkflowService
             final String modelId,
             final String reason )
     {
+        return blockTask( taskId, actorId, agentRole, modelId, BlockedReason.MANUAL, reason );
+    }
+
+    /**
+     * Marks a non-terminal task as {@code BLOCKED} with either {@link BlockedReason#MANUAL} or
+     * {@link BlockedReason#AWAITING_USER_INPUT}.
+     *
+     * @param taskId task identifier
+     * @param actorId agent or human identifier
+     * @param agentRole optional agent role ({@code null} for human UI actions)
+     * @param modelId model identifier when {@code agentRole != null}
+     * @param blockedReason {@link BlockedReason#MANUAL} or {@link BlockedReason#AWAITING_USER_INPUT}
+     * @param reason blocking explanation or question for the user
+     * @return updated {@link Task} in {@link TaskStatus#BLOCKED}
+     */
+    public Task blockTask(
+            final TaskId taskId,
+            final String actorId,
+            final AgentRole agentRole,
+            final String modelId,
+            final BlockedReason blockedReason,
+            final String reason )
+    {
         Objects.requireNonNull( taskId, "taskId must not be null" );
+        Objects.requireNonNull( blockedReason, "blockedReason must not be null" );
+        if( !blockedReason.requiresHumanAttention() )
+        {
+            throw new DomainValidationException(
+                    "blockedReason must be MANUAL or AWAITING_USER_INPUT, got: " + blockedReason );
+        }
         requireNonBlank( actorId, "actorId" );
         requireNonBlank( reason, "reason" );
 
@@ -803,10 +832,14 @@ public final class TaskWorkflowService
                 final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
                 TeamConfigPolicy.assertAuthorized( team, agentRole, modelId );
             }
-            if( existing.status() != TaskStatus.IN_PROGRESS && existing.status() != TaskStatus.TODO )
+            final boolean allowedSource = existing.status() == TaskStatus.IN_PROGRESS
+                    || existing.status() == TaskStatus.TODO
+                    || ( blockedReason == BlockedReason.AWAITING_USER_INPUT && existing.status() == TaskStatus.IN_REVIEW );
+            if( !allowedSource )
             {
                 throw new InvalidTaskTransitionException(
-                        "Cannot manually block task " + existing.id() + " from status " + existing.status() );
+                        "Cannot block task " + existing.id() + " with reason " + blockedReason
+                                + " from status " + existing.status() );
             }
             final String cleanReason = reason.trim();
             final Task blocked = new Task(
@@ -816,33 +849,43 @@ public final class TaskWorkflowService
                     existing.description(),
                     existing.priority(),
                     TaskStatus.BLOCKED,
-                    BlockedReason.MANUAL,
+                    blockedReason,
                     existing.progressPercent(),
                     existing.coderAgent(),
                     existing.coderModelId(),
                     existing.reviewerAgent(),
                     existing.reviewerModelId(),
                     cleanReason,
+                    existing.evidence(),
                     existing.version() + 1,
                     existing.createdAt(),
                     now,
                     null );
             assertOptimisticUpdate( taskStore.update( blocked, existing.version() ), blocked.id() );
-            final String summary = actorId.trim() + " blocked '" + blocked.title() + "': " + cleanReason;
+            final boolean awaitingUser = blockedReason == BlockedReason.AWAITING_USER_INPUT;
+            final String summary = awaitingUser
+                    ? actorId.trim() + " is waiting on user input for '" + blocked.title() + "': " + cleanReason
+                    : actorId.trim() + " blocked '" + blocked.title() + "': " + cleanReason;
             taskStore.insertEvent( new TaskEvent(
                     UUID.randomUUID(),
                     blocked.id(),
                     actorId.trim(),
                     agentRole == null ? "HUMAN" : agentRole.name(),
                     modelId,
-                    "BLOCKED_MANUAL",
+                    awaitingUser ? "AWAITING_USER_INPUT" : "BLOCKED_MANUAL",
                     cleanReason,
                     blocked.progressPercent(),
                     "{}",
                     now ) );
             return new TxOutcome<>(
                     blocked,
-                    List.of( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), blocked.id(), summary, now ) ) );
+                    List.of( DashboardEvent.of(
+                            awaitingUser ? "task.awaiting_user_input" : "task.updated",
+                            blueprint.projectId(),
+                            blueprint.id(),
+                            blocked.id(),
+                            summary,
+                            now ) ) );
         } );
 
         eventPublisher.publishAll( outcome.events() );
@@ -850,11 +893,11 @@ public final class TaskWorkflowService
     }
 
     /**
-     * Unblocks a manually blocked task and returns it to {@code TODO}.
+     * Unblocks a manually blocked or user-input-blocked task and returns it to {@code TODO}.
      *
      * @param taskId task identifier
      * @param actorId human or orchestrator identifier
-     * @param note optional note explaining why the blocker is resolved
+     * @param note optional answer or note explaining why the blocker is resolved
      * @return updated {@link Task} in {@link TaskStatus#TODO}
      */
     public Task unblockTaskManually( final TaskId taskId, final String actorId, final String note )
@@ -867,13 +910,16 @@ public final class TaskWorkflowService
         {
             final Task existing = requireTask( taskId );
             final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
-            if( existing.status() != TaskStatus.BLOCKED || existing.blockedReason() != BlockedReason.MANUAL )
+            if( existing.status() != TaskStatus.BLOCKED || !existing.blockedReason().requiresHumanAttention() )
             {
                 throw new InvalidTaskTransitionException(
-                        "Only tasks in BLOCKED (MANUAL) state can be manually unblocked; current state: "
+                        "Only tasks in BLOCKED (MANUAL or AWAITING_USER_INPUT) state can be unblocked; current state: "
                                 + existing.status() + " (" + existing.blockedReason() + ")" );
             }
-            final String cleanNote = ( note == null || note.isBlank() ) ? "Manually unblocked" : note.trim();
+            final boolean wasAwaitingInput = existing.blockedReason() == BlockedReason.AWAITING_USER_INPUT;
+            final String cleanNote = ( note == null || note.isBlank() )
+                    ? ( wasAwaitingInput ? "User input provided" : "Manually unblocked" )
+                    : note.trim();
             final Task unblocked = new Task(
                     existing.id(),
                     existing.blueprintId(),
@@ -888,19 +934,22 @@ public final class TaskWorkflowService
                     existing.reviewerAgent(),
                     existing.reviewerModelId(),
                     cleanNote,
+                    existing.evidence(),
                     existing.version() + 1,
                     existing.createdAt(),
                     now,
                     null );
             assertOptimisticUpdate( taskStore.update( unblocked, existing.version() ), unblocked.id() );
-            final String summary = actorId.trim() + " manually unblocked '" + unblocked.title() + "'";
+            final String summary = wasAwaitingInput
+                    ? actorId.trim() + " answered user-input request on '" + unblocked.title() + "'"
+                    : actorId.trim() + " manually unblocked '" + unblocked.title() + "'";
             taskStore.insertEvent( new TaskEvent(
                     UUID.randomUUID(),
                     unblocked.id(),
                     actorId.trim(),
                     "HUMAN",
                     null,
-                    "UNBLOCKED_MANUAL",
+                    wasAwaitingInput ? "USER_INPUT_PROVIDED" : "UNBLOCKED_MANUAL",
                     cleanNote,
                     unblocked.progressPercent(),
                     "{}",

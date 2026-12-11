@@ -124,4 +124,37 @@ class HumanInterventionSpec extends Specification
         harness.taskWorkflowService.claimNextTask( blueprintId, "coder-2", AgentRole.CODER, "claude-sonnet-4" )
                 .orElseThrow().id() == p1.id()
     }
+
+    def "agent can flag a task as AWAITING_USER_INPUT, surfaces in project summary and attention, and user answer returns it to TODO"()
+    {
+        given:
+        Task p0 = harness.taskWorkflowService.createTask(
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                "Choose database engine", "", Priority.ofRank( 0 ) ).task()
+        harness.taskWorkflowService.startTask( p0.id(), "coder-1", "claude-sonnet-4" )
+
+        when: "agent requests user input on the task"
+        Task waiting = harness.taskWorkflowService.blockTask(
+                p0.id(), "coder-1", AgentRole.CODER, "claude-sonnet-4",
+                BlockedReason.AWAITING_USER_INPUT, "Should we use SQLite WAL or PostgreSQL?" )
+
+        then:
+        waiting.status() == TaskStatus.BLOCKED
+        waiting.blockedReason() == BlockedReason.AWAITING_USER_INPUT
+        waiting.latestNote() == "Should we use SQLite WAL or PostgreSQL?"
+        harness.blueprintService.getBlueprintSnapshot( blueprintId ).attention().awaitingUserInputTaskIds() == [ p0.id() ]
+        harness.projectService.listProjectSummaries().first().awaitingUserInputCount() == 1
+
+        when: "human answers the question"
+        Task answered = harness.taskWorkflowService.unblockTaskManually( p0.id(), "local-user", "Use SQLite WAL" )
+        List<TaskEvent> events = harness.taskWorkflowService.getTaskEvents( p0.id() )
+
+        then:
+        answered.status() == TaskStatus.TODO
+        answered.blockedReason() == BlockedReason.NONE
+        answered.latestNote() == "Use SQLite WAL"
+        events.any { it.eventType() == "AWAITING_USER_INPUT" }
+        events.any { it.eventType() == "USER_INPUT_PROVIDED" && it.message() == "Use SQLite WAL" }
+        harness.projectService.listProjectSummaries().first().awaitingUserInputCount() == 0
+    }
 }
