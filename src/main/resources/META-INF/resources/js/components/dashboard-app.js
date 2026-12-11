@@ -345,12 +345,13 @@ class DashboardApp extends HTMLElement {
       blueprint.summaryMarkdown || '(No summary provided yet)',
       '',
       '## MCP workflow instructions',
+      '0. Follow the ai-dashboard skill. In /swarm, act as the Coordinator-as-MCP-bridge: the coordinator handles all ai-dashboard MCP calls using each worker\'s real agentId and pinned modelId while Coder and Reviewer workers stay inside the workspace without calling MCP or reading ~/.gemini/.',
       `1. Call get_blueprint(blueprintId="${blueprint.id}") and get_team_config(blueprintId="${blueprint.id}") to inspect current state.`,
       '2. As Orchestrator, call create_task to populate prioritized tasks (P0..P(N-1)).',
-      '3. Wait until the blueprint status is ACTIVE (approved by the human in the dashboard).',
-      '4. Dispatch authorized Coders to call claim_next_task(role="CODER"), report_task_progress, and submit_for_review.',
-      '5. Dispatch authorized Reviewers to call claim_next_task(role="REVIEWER") and approve_task or request_changes.',
-      '6. Respect strict priority gating: lower tiers stay locked until all higher-priority tasks are approved.'
+      '3. If the blueprint status is DRAFT, ask the user to click "Approve & start blueprint" in the dashboard and reply "go" here.',
+      '4. Once ACTIVE, dispatch authorized Coder workers (claim_next_task(role="CODER"), report_task_progress, submit_for_review) and verify builds/tests.',
+      '5. Pipeline authorized Reviewer workers in parallel as soon as any task enters IN_REVIEW (claim_next_task(role="REVIEWER"), then relay each reviewer\'s independent approve_task or request_changes verdict).',
+      '6. Keep looping across every priority tier (Code -> Review -> Unlock -> Next tier) until all tasks are complete, respecting strict priority gating.'
     ].join('\n');
 
     try {

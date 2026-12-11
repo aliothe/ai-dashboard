@@ -93,11 +93,14 @@ ln -s /path/to/ai-dashboard/.agents/skills/ai-dashboard ~/.gemini/config/skills/
 ### 3. Start a session from another project directory
 
 1. Ensure the dashboard is running locally (`./gradlew quarkusDev` or `quarkus-run.jar`) and open `http://127.0.0.1:8080`.
-2. Start Antigravity inside your target repository and choose either kickoff style:
+2. Start Antigravity inside your target repository (using your chosen Orchestrator model, for example `agy --model gemini-pro-orchestrator-neon`) and **start with `/swarm`** so Antigravity natively runs model-pinned **Coder** and **Reviewer** workers in parallel across all priority tiers.
+   - In `/swarm`, only the **coordinator** has access to the `ai-dashboard` MCP server—the `ai-dashboard` skill automatically instructs the coordinator to act as the **MCP bridge** (claiming tasks, relaying progress/evidence, and recording each Reviewer worker's independent verdict under that worker's pinned model ID), while Coder and Reviewer workers stay focused inside your project workspace.
+   - If you also want swarm workers to run build/test commands directly without hitting interactive permission timeouts, launch Antigravity with `--mode auto` (otherwise the coordinator runs build/test verification in its own session).
+3. Choose either kickoff style inside that `/swarm` session:
    - **Browser-first**: Create a project and draft blueprint in the browser UI, select your **Orchestrator**, **Coder**, and **Reviewer** models, click **Copy Orchestrator brief**, and paste the brief into Antigravity.
-   - **Harness-first**: Ask Antigravity to use the `ai-dashboard` skill to sync available models, create a project and draft blueprint for your repository, and break the blueprint into prioritized tasks.
-3. Inspect the proposed tasks in the browser UI, click **Approve & start blueprint**, and reply `go` in your Antigravity session. Because the dashboard acts as a passive MCP control plane, it unlocks task claiming when you approve a blueprint, while your harness session starts executing once you tell it to proceed.
-4. Monitor live coding progress, review submissions, and priority-tier unlocks over Server-Sent Events. To run distinct **Coder** and **Reviewer** models simultaneously in Antigravity, start a `/swarm` session with model-pinned workers (or let the Orchestrator invoke `agy --model <model-id> -p` for each role).
+   - **Harness-first**: Ask Antigravity to use the `ai-dashboard` skill to sync available models (`agy models`), create a project and draft blueprint for your repository, and break the blueprint into prioritized tasks.
+4. Inspect the proposed tasks in the browser UI, click **Approve & start blueprint**, and reply `go` in your Antigravity session. Because the dashboard acts as a passive MCP control plane, it unlocks task claiming when you approve a blueprint, while your `/swarm` coordinator starts dispatching Coders and Reviewers once you tell it to proceed.
+5. Monitor live coding progress, active durations, review submissions, and priority-tier unlocks over Server-Sent Events as the swarm loops through every priority tier (`P0 → P1 → ... → P(N-1)`) to completion.
 
 ### Standard agent workflow
 

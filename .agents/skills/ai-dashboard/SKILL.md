@@ -48,23 +48,29 @@ Before starting a session, ensure the local dashboard is running (`./gradlew qua
 - Refine descriptions or reprioritize tasks with `update_task`.
 - If `blueprint.status` is `DRAFT`, summarize the proposed task breakdown for the user and explicitly tell them: *"Review the blueprint at `http://127.0.0.1:8080`, click **Approve & start blueprint**, and then reply `go` here so I can start executing tasks."* The dashboard is a passive MCP control plane and does not wake up an idle session automatically.
 - Once the user confirms approval, call `get_blueprint` and `get_team_config` again to verify `blueprint.status == "ACTIVE"` and fetch the latest `coderModelIds` and `reviewerModelIds`.
+- **Drive the full priority-gated loop to completion**: Do not stop after coding a single tier. Keep coordinating Coders and Reviewers across `P0 → P1 → ... → P(N-1)` (re-dispatching Coders on `CHANGES_REQUESTED` and advancing as each tier unlocks) until `get_blueprint` reports `activePriorityTier == null` (all tasks complete), the blueprint is `PAUSED`, or a `MANUAL` blocker requires human input.
 
 ### Dispatching model-pinned Coders and Reviewers in Antigravity
 
-The dashboard verifies `modelId` against `coderModelIds` and `reviewerModelIds` on every MCP call. Always execute each role on an actual authorized model—never spoof another model's ID.
+The dashboard verifies `modelId` against `coderModelIds` and `reviewerModelIds` on every MCP call. Always execute each role on an actual authorized model—never fabricate or spoof another model's work or verdict.
 
-- **Pipeline coding and reviewing in parallel**: Do not wait for every task in a priority tier to finish coding before starting reviews. As soon as any task enters `IN_REVIEW` (or proactively when dispatching a tier), dispatch a Reviewer running on an authorized model from `reviewerModelIds` in parallel so reviews happen while Coders work on the remaining tasks in the tier.
-- **Inside a `/swarm` session (recommended for multi-model teams)**:
-  - Spawn Coder workers pinned to exact model IDs from `coderModelIds` (`swarm(action="add", name="coder", model="<coderModelId>", ...)`).
-  - Spawn Reviewer workers pinned to exact model IDs from `reviewerModelIds` (`swarm(action="add", name="reviewer", model="<reviewerModelId>", ...)`).
-  - Include `blueprintId`, the worker's exact `modelId`, and a reference to this `ai-dashboard` skill in each worker's brief.
+- **Pipeline coding and reviewing in parallel**: Do not wait for every task in a priority tier to finish coding before starting reviews. As soon as any task enters `IN_REVIEW`, assign an authorized Reviewer model in parallel so reviews run while Coders work on remaining tasks in the tier.
+- **Inside a `/swarm` session (recommended — Coordinator-as-MCP-bridge pattern)**:
+  - **Important Antigravity constraint**: Spawned `/swarm` workers do **not** have access to custom MCP servers (`ai-dashboard`) and should **not** read files outside the workspace (such as `~/.gemini/config/skills/ai-dashboard/SKILL.md`).
+  - **Coordinator owns all `ai-dashboard` MCP calls**:
+    1. Spawn Coder workers pinned to exact model IDs from `coderModelIds` (`swarm(action="add", name="coder", model="<coderModelId>", ...)`).
+    2. Spawn Reviewer workers pinned to exact model IDs from `reviewerModelIds` (`swarm(action="add", name="reviewer", model="<reviewerModelId>", ...)`).
+    3. For each Coder assignment, the coordinator calls `claim_next_task(blueprintId, agentId="<coder-worker-name>", role="CODER", modelId="<coder-pinned-modelId>")` and `get_task_events`, then pastes the task specification, acceptance criteria, and any `HUMAN_GUIDANCE` or prior `CHANGES_REQUESTED` feedback directly into the Coder worker's board brief. Do **not** instruct the worker to call `ai-dashboard` MCP tools or read `SKILL.md`.
+    4. As the Coder worker posts progress and finishes edits on the board, the coordinator runs any required build/test verification (unless workers have shell auto-approval via `--mode auto`), relays `report_task_progress`, and calls `submit_for_review` with structured evidence under that Coder worker's `agentId` and `modelId`.
+    5. As soon as a task enters `IN_REVIEW`, the coordinator calls `claim_next_task(blueprintId, agentId="<reviewer-worker-name>", role="REVIEWER", modelId="<reviewer-pinned-modelId>")` and briefs the Reviewer worker on the board with the changed files, test output, and acceptance criteria.
+    6. Only after the Reviewer worker completes its independent code review and posts its verdict on the board does the coordinator relay `approve_task` or `request_changes` under that Reviewer worker's `agentId` and `modelId`.
 - **Outside `/swarm` (single Antigravity CLI session)**:
   - Standard `invoke_subagent` only accepts generic tiers (`inherit`, `flash_lite`, `flash`, `pro`), not exact model IDs from `agy models`.
-  - To run an exact model from `coderModelIds` or `reviewerModelIds`, invoke the CLI directly from the workspace (and run the Reviewer invocation in the background in parallel whenever a task enters `IN_REVIEW`):
+  - To run an exact model from `coderModelIds` or `reviewerModelIds` without blocking on interactive prompts, invoke the CLI directly from the workspace (and run the Reviewer invocation in the background in parallel whenever a task enters `IN_REVIEW`):
     ```bash
-    agy --model <authorized-model-id> -p "<concise Coder or Reviewer prompt including blueprintId and modelId>"
+    agy --model <authorized-model-id> --mode auto -p "<concise Coder or Reviewer prompt including blueprintId and modelId>"
     ```
-  - Alternatively, ask the user to start `/swarm` when coordinating parallel Coders and Reviewers across different model families.
+  - For multi-tier projects with distinct Coder and Reviewer models, recommend that the user start with `/swarm` using the Coordinator-as-MCP-bridge pattern above.
 
 ### Coder role
 
