@@ -1,6 +1,7 @@
 package com.aidashboard.ui;
 
 import com.aidashboard.domain.BlockingTaskSummary;
+import com.aidashboard.domain.BlueprintNotActiveException;
 import com.aidashboard.domain.DomainValidationException;
 import com.aidashboard.domain.InvalidTaskTransitionException;
 import com.aidashboard.domain.PriorityGateBlockedException;
@@ -56,6 +57,12 @@ public final class UiErrorMappers
     public RestResponse<ErrorBody> mapInvalidTransition( final InvalidTaskTransitionException e )
     {
         return build( Response.Status.CONFLICT, "Invalid task transition", e.getMessage(), null, List.of(), List.of() );
+    }
+
+    @ServerExceptionMapper
+    public RestResponse<ErrorBody> mapBlueprintNotActive( final BlueprintNotActiveException e )
+    {
+        return build( Response.Status.CONFLICT, "Blueprint not active", e.getMessage(), null, List.of(), List.of() );
     }
 
     @ServerExceptionMapper

@@ -1,10 +1,17 @@
 package com.aidashboard.persistence;
 
 import com.aidashboard.domain.BlockedReason;
+import com.aidashboard.domain.BlueprintId;
 import com.aidashboard.domain.Priority;
+import com.aidashboard.domain.ProjectId;
 import com.aidashboard.domain.Task;
 import com.aidashboard.domain.TaskEvent;
+import com.aidashboard.domain.TaskEvidence;
+import com.aidashboard.domain.TaskId;
 import com.aidashboard.domain.TaskStatus;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
@@ -19,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * SQLite JDBC implementation of {@link TaskStore}.
@@ -28,9 +36,11 @@ import java.util.Optional;
 @Singleton
 public final class JdbcTaskStore implements TaskStore
 {
-    private static final String TASK_COLUMNS = "id, plan_id, title, description, priority_rank, priority_label, status, "
+    private static final ObjectMapper EVIDENCE_MAPPER = new ObjectMapper()
+            .configure( DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false );
+    private static final String TASK_COLUMNS = "id, blueprint_id, title, description, priority_rank, priority_label, status, "
             + "blocked_reason, progress_percent, coder_agent, coder_model_id, reviewer_agent, reviewer_model_id, "
-            + "latest_note, version, created_at, updated_at, completed_at";
+            + "latest_note, evidence_json, version, created_at, updated_at, completed_at";
 
     private final DataSource dataSource;
 
@@ -46,15 +56,15 @@ public final class JdbcTaskStore implements TaskStore
     }
 
     @Override
-    public List<Task> findByPlanId( final String planId )
+    public List<Task> findByBlueprintId( final BlueprintId blueprintId )
     {
-        Objects.requireNonNull( planId, "planId must not be null" );
-        final String sql = "SELECT " + TASK_COLUMNS + " FROM task WHERE plan_id = ? "
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        final String sql = "SELECT " + TASK_COLUMNS + " FROM task WHERE blueprint_id = ? "
                 + "ORDER BY priority_rank ASC, created_at ASC, id ASC";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
-            stmt.setString( 1, planId );
+            stmt.setString( 1, blueprintId.toString() );
             try( ResultSet rs = stmt.executeQuery() )
             {
                 final List<Task> tasks = new ArrayList<>();
@@ -67,23 +77,23 @@ public final class JdbcTaskStore implements TaskStore
         }
         catch( final SQLException e )
         {
-            throw new PersistenceException( "Failed to list tasks for plan: " + planId, e );
+            throw new PersistenceException( "Failed to list tasks for blueprint: " + blueprintId, e );
         }
     }
 
     @Override
-    public List<Task> findByProjectId( final String projectId )
+    public List<Task> findByProjectId( final ProjectId projectId )
     {
         Objects.requireNonNull( projectId, "projectId must not be null" );
-        final String sql = "SELECT t.id, t.plan_id, t.title, t.description, t.priority_rank, t.priority_label, t.status, "
+        final String sql = "SELECT t.id, t.blueprint_id, t.title, t.description, t.priority_rank, t.priority_label, t.status, "
                 + "t.blocked_reason, t.progress_percent, t.coder_agent, t.coder_model_id, t.reviewer_agent, "
-                + "t.reviewer_model_id, t.latest_note, t.version, t.created_at, t.updated_at, t.completed_at "
-                + "FROM task t INNER JOIN overview_plan p ON t.plan_id = p.id WHERE p.project_id = ? "
+                + "t.reviewer_model_id, t.latest_note, t.evidence_json, t.version, t.created_at, t.updated_at, t.completed_at "
+                + "FROM task t INNER JOIN blueprint b ON t.blueprint_id = b.id WHERE b.project_id = ? "
                 + "ORDER BY t.priority_rank ASC, t.created_at ASC, t.id ASC";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
-            stmt.setString( 1, projectId );
+            stmt.setString( 1, projectId.toString() );
             try( ResultSet rs = stmt.executeQuery() )
             {
                 final List<Task> tasks = new ArrayList<>();
@@ -101,14 +111,14 @@ public final class JdbcTaskStore implements TaskStore
     }
 
     @Override
-    public Optional<Task> findById( final String taskId )
+    public Optional<Task> findById( final TaskId taskId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         final String sql = "SELECT " + TASK_COLUMNS + " FROM task WHERE id = ?";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
-            stmt.setString( 1, taskId );
+            stmt.setString( 1, taskId.toString() );
             try( ResultSet rs = stmt.executeQuery() )
             {
                 if( rs.next() )
@@ -129,12 +139,12 @@ public final class JdbcTaskStore implements TaskStore
     {
         Objects.requireNonNull( task, "task must not be null" );
         final String sql = "INSERT INTO task (" + TASK_COLUMNS + ") "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
-            stmt.setString( 1, task.id() );
-            stmt.setString( 2, task.planId() );
+            stmt.setString( 1, task.id().toString() );
+            stmt.setString( 2, task.blueprintId().toString() );
             stmt.setString( 3, task.title() );
             stmt.setString( 4, task.description() );
             stmt.setInt( 5, task.priority().rank() );
@@ -147,10 +157,11 @@ public final class JdbcTaskStore implements TaskStore
             setNullableString( stmt, 12, task.reviewerAgent() );
             setNullableString( stmt, 13, task.reviewerModelId() );
             stmt.setString( 14, task.latestNote() );
-            stmt.setInt( 15, task.version() );
-            stmt.setString( 16, task.createdAt().toString() );
-            stmt.setString( 17, task.updatedAt().toString() );
-            setNullableString( stmt, 18, task.completedAt() == null ? null : task.completedAt().toString() );
+            stmt.setString( 15, serializeEvidence( task.evidence() ) );
+            stmt.setInt( 16, task.version() );
+            stmt.setString( 17, task.createdAt().toString() );
+            stmt.setString( 18, task.updatedAt().toString() );
+            setNullableString( stmt, 19, task.completedAt() == null ? null : task.completedAt().toString() );
             stmt.executeUpdate();
         }
         catch( final SQLException e )
@@ -165,7 +176,7 @@ public final class JdbcTaskStore implements TaskStore
         Objects.requireNonNull( task, "task must not be null" );
         final String sql = "UPDATE task SET title = ?, description = ?, priority_rank = ?, priority_label = ?, "
                 + "status = ?, blocked_reason = ?, progress_percent = ?, coder_agent = ?, coder_model_id = ?, "
-                + "reviewer_agent = ?, reviewer_model_id = ?, latest_note = ?, version = ?, updated_at = ?, "
+                + "reviewer_agent = ?, reviewer_model_id = ?, latest_note = ?, evidence_json = ?, version = ?, updated_at = ?, "
                 + "completed_at = ? WHERE id = ? AND version = ?";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
@@ -182,11 +193,12 @@ public final class JdbcTaskStore implements TaskStore
             setNullableString( stmt, 10, task.reviewerAgent() );
             setNullableString( stmt, 11, task.reviewerModelId() );
             stmt.setString( 12, task.latestNote() );
-            stmt.setInt( 13, task.version() );
-            stmt.setString( 14, task.updatedAt().toString() );
-            setNullableString( stmt, 15, task.completedAt() == null ? null : task.completedAt().toString() );
-            stmt.setString( 16, task.id() );
-            stmt.setInt( 17, expectedVersion );
+            stmt.setString( 13, serializeEvidence( task.evidence() ) );
+            stmt.setInt( 14, task.version() );
+            stmt.setString( 15, task.updatedAt().toString() );
+            setNullableString( stmt, 16, task.completedAt() == null ? null : task.completedAt().toString() );
+            stmt.setString( 17, task.id().toString() );
+            stmt.setInt( 18, expectedVersion );
             return stmt.executeUpdate() > 0;
         }
         catch( final SQLException e )
@@ -204,8 +216,8 @@ public final class JdbcTaskStore implements TaskStore
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
-            stmt.setString( 1, event.id() );
-            stmt.setString( 2, event.taskId() );
+            stmt.setString( 1, event.id().toString() );
+            stmt.setString( 2, event.taskId().toString() );
             stmt.setString( 3, event.agentId() );
             stmt.setString( 4, event.agentRole() );
             setNullableString( stmt, 5, event.modelId() );
@@ -230,7 +242,7 @@ public final class JdbcTaskStore implements TaskStore
     }
 
     @Override
-    public List<TaskEvent> findEventsByTaskId( final String taskId )
+    public List<TaskEvent> findEventsByTaskId( final TaskId taskId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         final String sql = "SELECT id, task_id, agent_id, agent_role, model_id, event_type, message, progress_percent, "
@@ -238,7 +250,7 @@ public final class JdbcTaskStore implements TaskStore
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
-            stmt.setString( 1, taskId );
+            stmt.setString( 1, taskId.toString() );
             try( ResultSet rs = stmt.executeQuery() )
             {
                 final List<TaskEvent> events = new ArrayList<>();
@@ -252,6 +264,63 @@ public final class JdbcTaskStore implements TaskStore
         catch( final SQLException e )
         {
             throw new PersistenceException( "Failed to list events for task: " + taskId, e );
+        }
+    }
+
+    @Override
+    public List<TaskEvent> findEventsByBlueprintId( final BlueprintId blueprintId )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        final String sql = "SELECT e.id, e.task_id, e.agent_id, e.agent_role, e.model_id, e.event_type, e.message, "
+                + "e.progress_percent, e.metadata_json, e.created_at "
+                + "FROM task_event e INNER JOIN task t ON e.task_id = t.id WHERE t.blueprint_id = ? "
+                + "ORDER BY e.created_at ASC, e.id ASC";
+        try( Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement( sql ) )
+        {
+            stmt.setString( 1, blueprintId.toString() );
+            try( ResultSet rs = stmt.executeQuery() )
+            {
+                final List<TaskEvent> events = new ArrayList<>();
+                while( rs.next() )
+                {
+                    events.add( mapEvent( rs ) );
+                }
+                return List.copyOf( events );
+            }
+        }
+        catch( final SQLException e )
+        {
+            throw new PersistenceException( "Failed to list events for blueprint: " + blueprintId, e );
+        }
+    }
+
+    @Override
+    public List<TaskEvent> findEventsByProjectId( final ProjectId projectId )
+    {
+        Objects.requireNonNull( projectId, "projectId must not be null" );
+        final String sql = "SELECT e.id, e.task_id, e.agent_id, e.agent_role, e.model_id, e.event_type, e.message, "
+                + "e.progress_percent, e.metadata_json, e.created_at "
+                + "FROM task_event e INNER JOIN task t ON e.task_id = t.id "
+                + "INNER JOIN blueprint b ON t.blueprint_id = b.id WHERE b.project_id = ? "
+                + "ORDER BY e.created_at ASC, e.id ASC";
+        try( Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement( sql ) )
+        {
+            stmt.setString( 1, projectId.toString() );
+            try( ResultSet rs = stmt.executeQuery() )
+            {
+                final List<TaskEvent> events = new ArrayList<>();
+                while( rs.next() )
+                {
+                    events.add( mapEvent( rs ) );
+                }
+                return List.copyOf( events );
+            }
+        }
+        catch( final SQLException e )
+        {
+            throw new PersistenceException( "Failed to list events for project: " + projectId, e );
         }
     }
 
@@ -285,8 +354,8 @@ public final class JdbcTaskStore implements TaskStore
     {
         final String completedAtRaw = rs.getString( "completed_at" );
         return new Task(
-                rs.getString( "id" ),
-                rs.getString( "plan_id" ),
+                TaskId.parse( rs.getString( "id" ) ),
+                BlueprintId.parse( rs.getString( "blueprint_id" ) ),
                 rs.getString( "title" ),
                 rs.getString( "description" ),
                 Priority.ofRank( rs.getInt( "priority_rank" ) ),
@@ -298,10 +367,44 @@ public final class JdbcTaskStore implements TaskStore
                 rs.getString( "reviewer_agent" ),
                 rs.getString( "reviewer_model_id" ),
                 rs.getString( "latest_note" ),
+                deserializeEvidence( rs.getString( "evidence_json" ) ),
                 rs.getInt( "version" ),
                 Instant.parse( rs.getString( "created_at" ) ),
                 Instant.parse( rs.getString( "updated_at" ) ),
                 completedAtRaw == null ? null : Instant.parse( completedAtRaw ) );
+    }
+
+    private static String serializeEvidence( final TaskEvidence evidence )
+    {
+        if( evidence == null || evidence.isEmpty() )
+        {
+            return "{}";
+        }
+        try
+        {
+            return EVIDENCE_MAPPER.writeValueAsString( evidence );
+        }
+        catch( final JsonProcessingException e )
+        {
+            throw new PersistenceException( "Failed to serialize task evidence", e );
+        }
+    }
+
+    private static TaskEvidence deserializeEvidence( final String rawJson )
+    {
+        if( rawJson == null || rawJson.isBlank() || "{}".equals( rawJson.trim() ) )
+        {
+            return TaskEvidence.empty();
+        }
+        try
+        {
+            final TaskEvidence parsed = EVIDENCE_MAPPER.readValue( rawJson, TaskEvidence.class );
+            return parsed == null ? TaskEvidence.empty() : parsed;
+        }
+        catch( final JsonProcessingException e )
+        {
+            throw new PersistenceException( "Failed to deserialize task evidence JSON", e );
+        }
     }
 
     private static TaskEvent mapEvent( final ResultSet rs ) throws SQLException
@@ -309,8 +412,8 @@ public final class JdbcTaskStore implements TaskStore
         final int progressValue = rs.getInt( "progress_percent" );
         final Integer progress = rs.wasNull() ? null : progressValue;
         return new TaskEvent(
-                rs.getString( "id" ),
-                rs.getString( "task_id" ),
+                UUID.fromString( rs.getString( "id" ) ),
+                TaskId.parse( rs.getString( "task_id" ) ),
                 rs.getString( "agent_id" ),
                 rs.getString( "agent_role" ),
                 rs.getString( "model_id" ),

@@ -1,8 +1,10 @@
 package com.aidashboard.service
 
 import com.aidashboard.domain.AgentRole
+import com.aidashboard.domain.BlueprintId
 import com.aidashboard.domain.Priority
 import com.aidashboard.domain.Task
+import com.aidashboard.domain.TaskId
 import com.aidashboard.support.SqliteTestHarness
 import spock.lang.Specification
 import spock.lang.TempDir
@@ -31,17 +33,18 @@ class ConcurrentClaimSpec extends Specification
                 [ "gemini-2.5-pro" ],
                 null,
                 null,
-                3 )
-        String planId = created.defaultPlan().id()
+                3,
+                true )
+        BlueprintId blueprintId = created.defaultBlueprint().id()
 
-        List<String> p0Ids = ( 1..4 ).collect { idx ->
+        List<TaskId> p0Ids = ( 1..4 ).collect { idx ->
             harness.taskWorkflowService.createTask(
-                    planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                    blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                     "P0 Task " + idx, "", Priority.ofRank( 0 ) ).task().id()
         }
-        List<String> p1Ids = ( 1..4 ).collect { idx ->
+        List<TaskId> p1Ids = ( 1..4 ).collect { idx ->
             harness.taskWorkflowService.createTask(
-                    planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                    blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                     "P1 Task " + idx, "", Priority.ofRank( 1 ) ).task().id()
         }
 
@@ -57,13 +60,13 @@ class ConcurrentClaimSpec extends Specification
                 ready.countDown()
                 start.await()
                 return harness.taskWorkflowService.claimNextTask(
-                        planId, "coder-" + i, AgentRole.CODER, model )
+                        blueprintId, "coder-" + i, AgentRole.CODER, model )
             } as Callable<Optional<Task>> )
         }
         ready.await()
         start.countDown()
 
-        List<String> claimedIds = futures
+        List<TaskId> claimedIds = futures
                 .collect { it.get() }
                 .findAll { it.isPresent() }
                 .collect { it.get().id() }

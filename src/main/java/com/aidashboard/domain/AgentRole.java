@@ -1,7 +1,7 @@
 package com.aidashboard.domain;
 
 /**
- * Defines the functional roles that AI models perform in a project or overview plan team.
+ * Defines the functional roles that AI models perform in a project or blueprint team.
  */
 public enum AgentRole
 {

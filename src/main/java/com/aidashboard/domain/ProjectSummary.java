@@ -9,18 +9,18 @@ import java.util.Objects;
  *
  * @param project project metadata
  * @param team default project-level team configuration
- * @param defaultPlanId identifier of the default overview plan, or {@code null} if none exists
- * @param planCount total number of overview plans in this project
- * @param totalTasks total tasks across all plans in this project
- * @param completedTasks completed or cancelled tasks across all plans
+ * @param defaultBlueprintId identifier of the default blueprint, or {@code null} if none exists
+ * @param blueprintCount total number of blueprints in this project
+ * @param totalTasks total tasks across all blueprints in this project
+ * @param completedTasks completed or cancelled tasks across all blueprints
  * @param completionPercent overall completion percentage ({@code 0..100})
- * @param activePriorityTier active priority tier of the default plan, or {@code null} if complete
+ * @param activePriorityTier active priority tier of the default blueprint, or {@code null} if complete
  */
 public record ProjectSummary(
         Project project,
         TeamConfig team,
-        String defaultPlanId,
-        int planCount,
+        BlueprintId defaultBlueprintId,
+        int blueprintCount,
         int totalTasks,
         int completedTasks,
         int completionPercent,

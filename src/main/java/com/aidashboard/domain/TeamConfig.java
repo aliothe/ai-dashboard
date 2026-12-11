@@ -4,20 +4,20 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Represents the resolved effective model roster for a project or overview plan.
+ * Represents the resolved effective model roster for a project or blueprint.
  *
  * <p>Thread safety: Immutable value object containing unmodifiable lists.</p>
  *
  * @param orchestratorModelId single model selected as orchestrator
  * @param coderModelIds one or more models authorized to claim and implement tasks
  * @param reviewerModelIds one or more models authorized to review and approve tasks
- * @param planOverrideApplied {@code true} if any role on this config overrides project defaults at the plan level
+ * @param blueprintOverrideApplied {@code true} if any role on this config overrides project defaults at the blueprint level
  */
 public record TeamConfig(
         String orchestratorModelId,
         List<String> coderModelIds,
         List<String> reviewerModelIds,
-        boolean planOverrideApplied )
+        boolean blueprintOverrideApplied )
 {
     public TeamConfig
     {

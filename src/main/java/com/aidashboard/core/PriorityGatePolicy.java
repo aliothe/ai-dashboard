@@ -3,13 +3,17 @@ package com.aidashboard.core;
 import com.aidashboard.domain.AgentRole;
 import com.aidashboard.domain.BlockedReason;
 import com.aidashboard.domain.BlockingTaskSummary;
+import com.aidashboard.domain.Blueprint;
+import com.aidashboard.domain.BlueprintAttentionSummary;
+import com.aidashboard.domain.BlueprintId;
+import com.aidashboard.domain.BlueprintNotActiveException;
+import com.aidashboard.domain.BlueprintSnapshot;
 import com.aidashboard.domain.DomainValidationException;
-import com.aidashboard.domain.OverviewPlan;
-import com.aidashboard.domain.PlanSnapshot;
 import com.aidashboard.domain.Priority;
 import com.aidashboard.domain.PriorityGateBlockedException;
 import com.aidashboard.domain.PriorityTierView;
 import com.aidashboard.domain.Task;
+import com.aidashboard.domain.TaskId;
 import com.aidashboard.domain.TaskStatus;
 import com.aidashboard.domain.TeamConfig;
 
@@ -36,15 +40,46 @@ public final class PriorityGatePolicy
     }
 
     /**
+     * Verifies that {@code blueprint} is in {@link com.aidashboard.domain.BlueprintStatus#ACTIVE} state before allowing
+     * Coders or Reviewers to claim, start, progress, submit, or review tasks.
+     *
+     * @param blueprint owning blueprint; must not be {@code null}
+     * @throws BlueprintNotActiveException if {@code blueprint.status()} is not {@code ACTIVE}
+     */
+    public static void assertBlueprintActiveForExecution( final Blueprint blueprint )
+    {
+        Objects.requireNonNull( blueprint, "blueprint must not be null" );
+        if( !blueprint.status().allowsAgentExecution() )
+        {
+            throw new BlueprintNotActiveException( blueprint.id(), blueprint.status() );
+        }
+    }
+
+    /**
+     * Verifies that {@code blueprint} permits adding or editing tasks ({@code DRAFT}, {@code ACTIVE}, or {@code PAUSED}).
+     *
+     * @param blueprint owning blueprint; must not be {@code null}
+     * @throws BlueprintNotActiveException if {@code blueprint} is {@code COMPLETED} or {@code ARCHIVED}
+     */
+    public static void assertBlueprintAllowsPlanning( final Blueprint blueprint )
+    {
+        Objects.requireNonNull( blueprint, "blueprint must not be null" );
+        if( !blueprint.status().allowsPlanningChanges() )
+        {
+            throw new BlueprintNotActiveException( blueprint.id(), blueprint.status() );
+        }
+    }
+
+    /**
      * Computes the highest priority tier ({@code MIN(rank)}) that still has at least one non-terminal task.
      *
-     * @param planTasks all tasks belonging to a plan; must not be {@code null}
+     * @param blueprintTasks all tasks belonging to a blueprint; must not be {@code null}
      * @return the active {@link Priority}, or {@link Optional#empty()} if all tasks are terminal or none exist
      */
-    public static Optional<Priority> activePriorityTier( final List<Task> planTasks )
+    public static Optional<Priority> activePriorityTier( final List<Task> blueprintTasks )
     {
-        Objects.requireNonNull( planTasks, "planTasks must not be null" );
-        return planTasks.stream()
+        Objects.requireNonNull( blueprintTasks, "blueprintTasks must not be null" );
+        return blueprintTasks.stream()
                 .filter( task -> !task.status().isTerminal() )
                 .map( Task::priority )
                 .min( Comparator.naturalOrder() );
@@ -54,16 +89,16 @@ public final class PriorityGatePolicy
      * Finds all non-terminal tasks whose priority strictly outranks {@code targetPriority}.
      *
      * @param targetPriority priority being checked; must not be {@code null}
-     * @param planTasks all tasks belonging to the same plan; must not be {@code null}
+     * @param blueprintTasks all tasks belonging to the same blueprint; must not be {@code null}
      * @return unmodifiable list of higher-priority blocking task summaries ordered by priority then creation time
      */
     public static List<BlockingTaskSummary> blockingTasksFor(
             final Priority targetPriority,
-            final List<Task> planTasks )
+            final List<Task> blueprintTasks )
     {
         Objects.requireNonNull( targetPriority, "targetPriority must not be null" );
-        Objects.requireNonNull( planTasks, "planTasks must not be null" );
-        return planTasks.stream()
+        Objects.requireNonNull( blueprintTasks, "blueprintTasks must not be null" );
+        return blueprintTasks.stream()
                 .filter( task -> !task.status().isTerminal() )
                 .filter( task -> task.priority().isHigherThan( targetPriority ) )
                 .sorted( Comparator.comparing( Task::priority ).thenComparing( OLDEST_FIRST ) )
@@ -74,53 +109,49 @@ public final class PriorityGatePolicy
     /**
      * Asserts that no higher-priority non-terminal task blocks work on {@code targetPriority}.
      *
-     * @param planId plan identifier; must not be {@code null}
+     * @param blueprintId blueprint identifier; must not be {@code null}
      * @param taskId task identifier being started, claimed, or approved; must not be {@code null}
      * @param targetPriority priority of the task; must not be {@code null}
-     * @param planTasks all tasks belonging to the plan; must not be {@code null}
+     * @param blueprintTasks all tasks belonging to the blueprint; must not be {@code null}
      * @throws PriorityGateBlockedException if one or more higher-priority tasks remain non-terminal
      */
     public static void assertGateOpen(
-            final String planId,
-            final String taskId,
+            final BlueprintId blueprintId,
+            final TaskId taskId,
             final Priority targetPriority,
-            final List<Task> planTasks )
+            final List<Task> blueprintTasks )
     {
-        final List<BlockingTaskSummary> blockers = blockingTasksFor( targetPriority, planTasks );
+        final List<BlockingTaskSummary> blockers = blockingTasksFor( targetPriority, blueprintTasks );
         if( !blockers.isEmpty() )
         {
-            final Priority active = activePriorityTier( planTasks ).orElse( targetPriority );
-            throw new PriorityGateBlockedException( planId, taskId, targetPriority, active, blockers );
+            final Priority active = activePriorityTier( blueprintTasks ).orElse( targetPriority );
+            throw new PriorityGateBlockedException( blueprintId, taskId, targetPriority, active, blockers );
         }
     }
 
     /**
      * Selects the oldest claimable task in the active priority tier for {@code role}.
      *
-     * <p>For {@link AgentRole#CODER}, selects the oldest {@link TaskStatus#TODO} task in the active tier.
-     * For {@link AgentRole#REVIEWER}, selects the oldest {@link TaskStatus#IN_REVIEW} task with no reviewer assigned
-     * in the active tier. Never crosses into a lower priority tier while higher-priority tasks remain non-terminal.</p>
-     *
      * @param role agent role claiming work ({@code CODER} or {@code REVIEWER}); must not be {@code null}
-     * @param planTasks all tasks belonging to the plan; must not be {@code null}
+     * @param blueprintTasks all tasks belonging to the blueprint; must not be {@code null}
      * @return the next eligible task, or {@link Optional#empty()} if none is claimable in the active tier
      * @throws DomainValidationException if {@code role} is {@link AgentRole#ORCHESTRATOR}
      */
-    public static Optional<Task> findNextClaimableTask( final AgentRole role, final List<Task> planTasks )
+    public static Optional<Task> findNextClaimableTask( final AgentRole role, final List<Task> blueprintTasks )
     {
         Objects.requireNonNull( role, "role must not be null" );
-        Objects.requireNonNull( planTasks, "planTasks must not be null" );
+        Objects.requireNonNull( blueprintTasks, "blueprintTasks must not be null" );
         if( role == AgentRole.ORCHESTRATOR )
         {
             throw new DomainValidationException( "claim_next_task supports CODER or REVIEWER roles only" );
         }
-        final Optional<Priority> activeTier = activePriorityTier( planTasks );
+        final Optional<Priority> activeTier = activePriorityTier( blueprintTasks );
         if( activeTier.isEmpty() )
         {
             return Optional.empty();
         }
         final Priority active = activeTier.get();
-        return planTasks.stream()
+        return blueprintTasks.stream()
                 .filter( task -> task.priority().equals( active ) )
                 .filter( task -> isClaimableBy( role, task ) )
                 .min( OLDEST_FIRST );
@@ -130,18 +161,15 @@ public final class PriorityGatePolicy
      * Identifies lower-priority {@link TaskStatus#IN_PROGRESS} tasks that must be preempted to {@link TaskStatus#BLOCKED}
      * when a higher-priority task is added or reopened.
      *
-     * <p>Tasks already in {@link TaskStatus#IN_REVIEW} are preserved in {@code IN_REVIEW} so submitted coder work is
-     * not lost, while the priority gate prevents reviewers from claiming or approving them until the higher tier finishes.</p>
-     *
      * @param incomingPriority priority of the newly added or reopened task; must not be {@code null}
-     * @param planTasks all existing tasks on the plan; must not be {@code null}
+     * @param blueprintTasks all existing tasks on the blueprint; must not be {@code null}
      * @return unmodifiable list of tasks to transition to {@code BLOCKED} ({@code PREEMPTED_BY_HIGHER_PRIORITY})
      */
-    public static List<Task> tasksToPreempt( final Priority incomingPriority, final List<Task> planTasks )
+    public static List<Task> tasksToPreempt( final Priority incomingPriority, final List<Task> blueprintTasks )
     {
         Objects.requireNonNull( incomingPriority, "incomingPriority must not be null" );
-        Objects.requireNonNull( planTasks, "planTasks must not be null" );
-        return planTasks.stream()
+        Objects.requireNonNull( blueprintTasks, "blueprintTasks must not be null" );
+        return blueprintTasks.stream()
                 .filter( task -> task.status() == TaskStatus.IN_PROGRESS )
                 .filter( task -> incomingPriority.isHigherThan( task.priority() ) )
                 .sorted( OLDEST_FIRST )
@@ -152,21 +180,19 @@ public final class PriorityGatePolicy
      * Identifies tasks in the newly active priority tier that were preempted by a higher priority and should
      * automatically return to {@link TaskStatus#TODO}.
      *
-     * <p>Tasks blocked with {@link BlockedReason#MANUAL} are never returned by this method.</p>
-     *
-     * @param planTasksAfterCompletion full task list reflecting the just-completed or cancelled task; must not be {@code null}
+     * @param blueprintTasksAfterCompletion full task list reflecting the just-completed or cancelled task; must not be {@code null}
      * @return unmodifiable list of preempted tasks in the active tier to transition back to {@code TODO}
      */
-    public static List<Task> tasksToAutoUnblock( final List<Task> planTasksAfterCompletion )
+    public static List<Task> tasksToAutoUnblock( final List<Task> blueprintTasksAfterCompletion )
     {
-        Objects.requireNonNull( planTasksAfterCompletion, "planTasksAfterCompletion must not be null" );
-        final Optional<Priority> activeTier = activePriorityTier( planTasksAfterCompletion );
+        Objects.requireNonNull( blueprintTasksAfterCompletion, "blueprintTasksAfterCompletion must not be null" );
+        final Optional<Priority> activeTier = activePriorityTier( blueprintTasksAfterCompletion );
         if( activeTier.isEmpty() )
         {
             return List.of();
         }
         final Priority active = activeTier.get();
-        return planTasksAfterCompletion.stream()
+        return blueprintTasksAfterCompletion.stream()
                 .filter( task -> task.priority().equals( active ) )
                 .filter( task -> task.status() == TaskStatus.BLOCKED )
                 .filter( task -> task.blockedReason() == BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY )
@@ -175,40 +201,60 @@ public final class PriorityGatePolicy
     }
 
     /**
-     * Builds an immutable {@link PlanSnapshot} with dynamic priority lanes ({@code P0..P(N-1)}) and computed gate flags.
+     * Builds an immutable {@link BlueprintSnapshot} with an empty attention summary.
      *
-     * @param plan overview plan metadata; must not be {@code null}
+     * @param blueprint blueprint metadata; must not be {@code null}
      * @param effectiveTeam effective team configuration; must not be {@code null}
-     * @param planTasks all tasks belonging to the plan; must not be {@code null}
-     * @return immutable {@link PlanSnapshot}
+     * @param blueprintTasks all tasks belonging to the blueprint; must not be {@code null}
+     * @return immutable {@link BlueprintSnapshot}
      */
-    public static PlanSnapshot buildPlanSnapshot(
-            final OverviewPlan plan,
+    public static BlueprintSnapshot buildBlueprintSnapshot(
+            final Blueprint blueprint,
             final TeamConfig effectiveTeam,
-            final List<Task> planTasks )
+            final List<Task> blueprintTasks )
     {
-        Objects.requireNonNull( plan, "plan must not be null" );
-        Objects.requireNonNull( effectiveTeam, "effectiveTeam must not be null" );
-        Objects.requireNonNull( planTasks, "planTasks must not be null" );
+        return buildBlueprintSnapshot( blueprint, effectiveTeam, blueprintTasks, BlueprintAttentionSummary.empty() );
+    }
 
-        final Optional<Priority> activeTier = activePriorityTier( planTasks );
-        final int totalTasks = planTasks.size();
-        final int completedTasks = ( int ) planTasks.stream()
+    /**
+     * Builds an immutable {@link BlueprintSnapshot} with dynamic priority lanes ({@code P0..P(N-1)}), computed gate
+     * flags, and human-attention observability indicators.
+     *
+     * @param blueprint blueprint metadata; must not be {@code null}
+     * @param effectiveTeam effective team configuration; must not be {@code null}
+     * @param blueprintTasks all tasks belonging to the blueprint; must not be {@code null}
+     * @param attention computed human-attention summary; must not be {@code null}
+     * @return immutable {@link BlueprintSnapshot}
+     */
+    public static BlueprintSnapshot buildBlueprintSnapshot(
+            final Blueprint blueprint,
+            final TeamConfig effectiveTeam,
+            final List<Task> blueprintTasks,
+            final BlueprintAttentionSummary attention )
+    {
+        Objects.requireNonNull( blueprint, "blueprint must not be null" );
+        Objects.requireNonNull( effectiveTeam, "effectiveTeam must not be null" );
+        Objects.requireNonNull( blueprintTasks, "blueprintTasks must not be null" );
+        Objects.requireNonNull( attention, "attention must not be null" );
+
+        final Optional<Priority> activeTier = activePriorityTier( blueprintTasks );
+        final int totalTasks = blueprintTasks.size();
+        final int completedTasks = ( int ) blueprintTasks.stream()
                 .filter( task -> task.status().isTerminal() )
                 .count();
         final int completionPercent = totalTasks == 0
                 ? 0
                 : ( int ) Math.round( ( completedTasks * 100.0 ) / totalTasks );
 
-        final List<PriorityTierView> tiers = new ArrayList<>( plan.priorityLevels() );
-        for( int rank = 0; rank < plan.priorityLevels(); rank++ )
+        final List<PriorityTierView> tiers = new ArrayList<>( blueprint.priorityLevels() );
+        for( int rank = 0; rank < blueprint.priorityLevels(); rank++ )
         {
             final Priority tierPriority = Priority.ofRank( rank );
-            final List<BlockingTaskSummary> blockers = blockingTasksFor( tierPriority, planTasks );
+            final List<BlockingTaskSummary> blockers = blockingTasksFor( tierPriority, blueprintTasks );
             final boolean locked = !blockers.isEmpty();
             final boolean active = activeTier.map( tierPriority::equals ).orElse( false );
             final String lockedBy = locked ? activeTier.map( Priority::label ).orElse( null ) : null;
-            final List<Task> tierTasks = planTasks.stream()
+            final List<Task> tierTasks = blueprintTasks.stream()
                     .filter( task -> task.priority().equals( tierPriority ) )
                     .sorted( OLDEST_FIRST )
                     .toList();
@@ -222,14 +268,15 @@ public final class PriorityGatePolicy
                     tierTasks ) );
         }
 
-        return new PlanSnapshot(
-                plan,
+        return new BlueprintSnapshot(
+                blueprint,
                 effectiveTeam,
                 activeTier.map( Priority::label ).orElse( null ),
                 totalTasks,
                 completedTasks,
                 completionPercent,
-                tiers );
+                tiers,
+                attention );
     }
 
     private static boolean isClaimableBy( final AgentRole role, final Task task )

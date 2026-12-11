@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Read-only view of a single priority tier lane within a {@link PlanSnapshot}.
+ * Read-only view of a single priority tier lane within a {@link BlueprintSnapshot}.
  *
  * <p>Thread safety: Immutable value object containing unmodifiable lists.</p>
  *

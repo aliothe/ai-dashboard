@@ -2,13 +2,16 @@ package com.aidashboard.core
 
 import com.aidashboard.domain.AgentRole
 import com.aidashboard.domain.BlockedReason
+import com.aidashboard.domain.Blueprint
+import com.aidashboard.domain.BlueprintId
+import com.aidashboard.domain.BlueprintSnapshot
+import com.aidashboard.domain.BlueprintStatus
 import com.aidashboard.domain.DomainValidationException
-import com.aidashboard.domain.OverviewPlan
-import com.aidashboard.domain.PlanSnapshot
-import com.aidashboard.domain.PlanStatus
 import com.aidashboard.domain.Priority
 import com.aidashboard.domain.PriorityGateBlockedException
+import com.aidashboard.domain.ProjectId
 import com.aidashboard.domain.Task
+import com.aidashboard.domain.TaskId
 import com.aidashboard.domain.TaskStatus
 import com.aidashboard.domain.TeamConfig
 import spock.lang.Specification
@@ -19,6 +22,8 @@ import java.time.Instant
 class PriorityGatePolicySpec extends Specification
 {
     private static final Instant T0 = Instant.parse( "2026-12-11T10:00:00Z" )
+    private static final ProjectId PROJ_ID = ProjectId.random()
+    private static final BlueprintId BLUEPRINT_ID = BlueprintId.random()
 
     @Unroll
     def "Priority.parse parses '#input' into rank #expectedRank and label '#expectedLabel'"()
@@ -51,14 +56,33 @@ class PriorityGatePolicySpec extends Specification
         input << [ null, "", "  ", "P-1", "P10", "HIGH" ]
     }
 
+    def "typed UUID IDs round-trip cleanly and reject malformed strings"()
+    {
+        given:
+        TaskId taskId = TaskId.random()
+        BlueprintId blueprintId = BlueprintId.random()
+        ProjectId projectId = ProjectId.random()
+
+        expect:
+        TaskId.parse( taskId.toString() ) == taskId
+        BlueprintId.parse( blueprintId.toString() ) == blueprintId
+        ProjectId.parse( projectId.toString() ) == projectId
+
+        when:
+        TaskId.parse( "not-a-uuid" )
+
+        then:
+        thrown( DomainValidationException )
+    }
+
     def "activePriorityTier ignores terminal tasks and returns minimum non-terminal rank"()
     {
         given:
         List<Task> tasks = [
-                task( "t0", 0, TaskStatus.DONE ),
-                task( "t1", 0, TaskStatus.CANCELLED ),
-                task( "t2", 1, TaskStatus.IN_REVIEW ),
-                task( "t3", 2, TaskStatus.TODO )
+                task( 0, TaskStatus.DONE ),
+                task( 0, TaskStatus.CANCELLED ),
+                task( 1, TaskStatus.IN_REVIEW ),
+                task( 2, TaskStatus.TODO )
         ]
 
         expect:
@@ -68,80 +92,71 @@ class PriorityGatePolicySpec extends Specification
     def "assertGateOpen throws PriorityGateBlockedException listing higher-priority tasks including IN_REVIEW"()
     {
         given:
-        List<Task> tasks = [
-                task( "p0-review", 0, TaskStatus.IN_REVIEW ),
-                task( "p1-todo", 1, TaskStatus.TODO )
-        ]
+        Task p0Review = task( 0, TaskStatus.IN_REVIEW )
+        Task p1Todo = task( 1, TaskStatus.TODO )
 
         when:
-        PriorityGatePolicy.assertGateOpen( "plan-1", "p1-todo", Priority.ofRank( 1 ), tasks )
+        PriorityGatePolicy.assertGateOpen( BLUEPRINT_ID, p1Todo.id(), Priority.ofRank( 1 ), [ p0Review, p1Todo ] )
 
         then:
         PriorityGateBlockedException ex = thrown()
         ex.activePriority() == Priority.ofRank( 0 )
-        ex.blockingTasks()*.id() == [ "p0-review" ]
+        ex.blockingTasks()*.id() == [ p0Review.id() ]
     }
 
     def "findNextClaimableTask never crosses into lower priority tiers when active tier has no matching work"()
     {
         given:
-        List<Task> tasks = [
-                task( "p0-in-review", 0, TaskStatus.IN_REVIEW ),
-                task( "p1-todo", 1, TaskStatus.TODO )
-        ]
+        Task p0Review = task( 0, TaskStatus.IN_REVIEW )
+        Task p1Todo = task( 1, TaskStatus.TODO )
 
         expect:
-        PriorityGatePolicy.findNextClaimableTask( AgentRole.CODER, tasks ).isEmpty()
-        PriorityGatePolicy.findNextClaimableTask( AgentRole.REVIEWER, tasks ).get().id() == "p0-in-review"
+        PriorityGatePolicy.findNextClaimableTask( AgentRole.CODER, [ p0Review, p1Todo ] ).isEmpty()
+        PriorityGatePolicy.findNextClaimableTask( AgentRole.REVIEWER, [ p0Review, p1Todo ] ).get().id() == p0Review.id()
     }
 
     def "tasksToPreempt selects only lower-priority IN_PROGRESS tasks and preserves IN_REVIEW tasks"()
     {
         given:
-        List<Task> tasks = [
-                task( "p0-running", 0, TaskStatus.IN_PROGRESS ),
-                task( "p1-running", 1, TaskStatus.IN_PROGRESS ),
-                task( "p1-review", 1, TaskStatus.IN_REVIEW ),
-                task( "p2-running", 2, TaskStatus.IN_PROGRESS )
-        ]
+        Task p0Running = task( 0, TaskStatus.IN_PROGRESS )
+        Task p1Running = task( 1, TaskStatus.IN_PROGRESS )
+        Task p1Review = task( 1, TaskStatus.IN_REVIEW )
+        Task p2Running = task( 2, TaskStatus.IN_PROGRESS )
 
         when:
-        List<Task> preempted = PriorityGatePolicy.tasksToPreempt( Priority.ofRank( 0 ), tasks )
+        List<Task> preempted = PriorityGatePolicy.tasksToPreempt(
+                Priority.ofRank( 0 ), [ p0Running, p1Running, p1Review, p2Running ] )
 
         then:
-        preempted*.id() == [ "p1-running", "p2-running" ]
+        preempted*.id().toSet() == [ p1Running.id(), p2Running.id() ].toSet()
     }
 
     def "tasksToAutoUnblock restores only PREEMPTED_BY_HIGHER_PRIORITY tasks in the newly active tier"()
     {
         given:
-        List<Task> tasks = [
-                task( "p0-done", 0, TaskStatus.DONE ),
-                task( "p1-preempted", 1, TaskStatus.BLOCKED, BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY ),
-                task( "p1-manual", 1, TaskStatus.BLOCKED, BlockedReason.MANUAL ),
-                task( "p2-preempted", 2, TaskStatus.BLOCKED, BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY )
-        ]
+        Task p0Done = task( 0, TaskStatus.DONE )
+        Task p1Preempted = task( 1, TaskStatus.BLOCKED, BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY )
+        Task p1Manual = task( 1, TaskStatus.BLOCKED, BlockedReason.MANUAL )
+        Task p2Preempted = task( 2, TaskStatus.BLOCKED, BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY )
 
         when:
-        List<Task> restored = PriorityGatePolicy.tasksToAutoUnblock( tasks )
+        List<Task> restored = PriorityGatePolicy.tasksToAutoUnblock( [ p0Done, p1Preempted, p1Manual, p2Preempted ] )
 
         then:
-        restored*.id() == [ "p1-preempted" ]
+        restored*.id() == [ p1Preempted.id() ]
     }
 
-    def "buildPlanSnapshot dynamically builds configured number of priority lanes with accurate lock state"()
+    def "buildBlueprintSnapshot dynamically builds configured number of priority lanes with accurate lock state"()
     {
         given:
-        OverviewPlan plan = new OverviewPlan( "plan-1", "proj-1", "Plan", "Summary", PlanStatus.ACTIVE, 5, true, T0, T0 )
+        Blueprint blueprint = new Blueprint( BLUEPRINT_ID, PROJ_ID, "Blueprint", "Summary", BlueprintStatus.ACTIVE, 5, true, T0, T0 )
         TeamConfig team = new TeamConfig( "claude-opus-4", [ "claude-sonnet-4" ], [ "gemini-2.5-pro" ], false )
-        List<Task> tasks = [
-                task( "p0-done", 0, TaskStatus.DONE ),
-                task( "p1-open", 1, TaskStatus.TODO ),
-                task( "p4-low", 4, TaskStatus.TODO )
-        ]
+        Task p0Done = task( 0, TaskStatus.DONE )
+        Task p1Open = task( 1, TaskStatus.TODO )
+        Task p4Low = task( 4, TaskStatus.TODO )
 
         when:
-        PlanSnapshot snapshot = PriorityGatePolicy.buildPlanSnapshot( plan, team, tasks )
+        BlueprintSnapshot snapshot = PriorityGatePolicy.buildBlueprintSnapshot( blueprint, team, [ p0Done, p1Open, p4Low ] )
 
         then:
         snapshot.tiers().size() == 5
@@ -152,18 +167,18 @@ class PriorityGatePolicySpec extends Specification
         snapshot.tiers()[ 2 ].locked()
         snapshot.tiers()[ 2 ].lockedByPriority() == "P1"
         snapshot.tiers()[ 4 ].locked()
-        snapshot.tiers()[ 4 ].blockingTasks()*.id() == [ "p1-open" ]
+        snapshot.tiers()[ 4 ].blockingTasks()*.id() == [ p1Open.id() ]
     }
 
     private static Task task(
-            final String id,
             final int rank,
             final TaskStatus status,
             final BlockedReason blockedReason = BlockedReason.NONE )
     {
+        TaskId id = TaskId.random()
         return new Task(
                 id,
-                "plan-1",
+                BLUEPRINT_ID,
                 "Task " + id,
                 "",
                 Priority.ofRank( rank ),

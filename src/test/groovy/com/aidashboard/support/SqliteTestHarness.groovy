@@ -1,15 +1,15 @@
 package com.aidashboard.support
 
 import com.aidashboard.domain.DashboardEvent
+import com.aidashboard.persistence.JdbcBlueprintStore
 import com.aidashboard.persistence.JdbcModelCatalogStore
-import com.aidashboard.persistence.JdbcPlanStore
 import com.aidashboard.persistence.JdbcProjectStore
 import com.aidashboard.persistence.JdbcTaskStore
 import com.aidashboard.persistence.JdbcTeamAssignmentStore
 import com.aidashboard.persistence.TransactionBoundary
+import com.aidashboard.service.BlueprintService
 import com.aidashboard.service.DashboardEventPublisher
 import com.aidashboard.service.ModelCatalogService
-import com.aidashboard.service.PlanService
 import com.aidashboard.service.ProjectService
 import com.aidashboard.service.TaskWorkflowService
 import com.aidashboard.service.TeamConfigService
@@ -40,7 +40,7 @@ final class SqliteTestHarness
     final ModelCatalogService modelCatalogService
     final TeamConfigService teamConfigService
     final ProjectService projectService
-    final PlanService planService
+    final BlueprintService blueprintService
     final TaskWorkflowService taskWorkflowService
     final CapturingEventPublisher events
     final Clock clock
@@ -78,14 +78,14 @@ final class SqliteTestHarness
         final JdbcModelCatalogStore modelStore = new JdbcModelCatalogStore( txDataSource )
         final JdbcTeamAssignmentStore teamStore = new JdbcTeamAssignmentStore( txDataSource )
         final JdbcProjectStore projectStore = new JdbcProjectStore( txDataSource )
-        final JdbcPlanStore planStore = new JdbcPlanStore( txDataSource )
+        final JdbcBlueprintStore blueprintStore = new JdbcBlueprintStore( txDataSource )
         final JdbcTaskStore taskStore = new JdbcTaskStore( txDataSource )
 
         this.modelCatalogService = new ModelCatalogService( modelStore, txBoundary, events, clock )
-        this.teamConfigService = new TeamConfigService( projectStore, planStore, modelStore, teamStore, txBoundary, events, clock )
-        this.projectService = new ProjectService( projectStore, planStore, taskStore, modelStore, teamStore, txBoundary, events, clock, 3 )
-        this.planService = new PlanService( projectStore, planStore, taskStore, modelStore, teamStore, teamConfigService, txBoundary, events, clock, 3 )
-        this.taskWorkflowService = new TaskWorkflowService( planStore, taskStore, teamConfigService, txBoundary, events, clock )
+        this.teamConfigService = new TeamConfigService( projectStore, blueprintStore, modelStore, teamStore, txBoundary, events, clock )
+        this.projectService = new ProjectService( projectStore, blueprintStore, taskStore, modelStore, teamStore, txBoundary, events, clock, 3 )
+        this.blueprintService = new BlueprintService( projectStore, blueprintStore, taskStore, modelStore, teamStore, teamConfigService, txBoundary, events, clock, 3 )
+        this.taskWorkflowService = new TaskWorkflowService( blueprintStore, taskStore, teamConfigService, txBoundary, events, clock )
     }
 
     static final class CapturingEventPublisher implements DashboardEventPublisher

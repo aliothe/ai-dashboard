@@ -15,7 +15,7 @@ import java.util.Objects;
  * @param reviewerAgent currently assigned reviewer agent, or {@code null}
  */
 public record BlockingTaskSummary(
-        String id,
+        TaskId id,
         String title,
         String priority,
         TaskStatus status,

@@ -1,10 +1,13 @@
 package com.aidashboard.mcp;
 
 import com.aidashboard.domain.AgentRole;
+import com.aidashboard.domain.BlueprintId;
 import com.aidashboard.domain.DomainValidationException;
 import com.aidashboard.domain.Priority;
 import com.aidashboard.domain.Task;
 import com.aidashboard.domain.TaskEvent;
+import com.aidashboard.domain.TaskEvidence;
+import com.aidashboard.domain.TaskId;
 import com.aidashboard.service.TaskWorkflowService;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
@@ -51,9 +54,9 @@ public final class TaskMcpTools
     }
 
     /**
-     * Adds a task to an overview plan as an authorized Orchestrator model, preempting lower-priority running tasks.
+     * Adds a task to a blueprint as an authorized Orchestrator model, preempting lower-priority running tasks.
      *
-     * @param planId overview plan ID
+     * @param blueprintId blueprint ID
      * @param agentId orchestrator agent identifier
      * @param modelId orchestrator model identifier
      * @param title task title
@@ -61,17 +64,17 @@ public final class TaskMcpTools
      * @param priority priority label ({@code P0..P(N-1)}) or zero-based rank
      * @return created task and any preempted lower-priority tasks
      */
-    @Tool( name = "create_task", description = "Create a prioritized task in an overview plan as the configured Orchestrator model. Automatically moves lower-priority IN_PROGRESS tasks to BLOCKED." )
+    @Tool( name = "create_task", description = "Create a prioritized task in a blueprint as the configured Orchestrator model. Automatically moves lower-priority IN_PROGRESS tasks to BLOCKED." )
     public TaskWorkflowService.CreateTaskResult createTask(
-            @ToolArg( description = "Overview plan ID." ) final String planId,
+            @ToolArg( description = "Blueprint ID." ) final String blueprintId,
             @ToolArg( description = "Agent instance ID." ) final String agentId,
-            @ToolArg( description = "Orchestrator model ID configured for this plan." ) final String modelId,
+            @ToolArg( description = "Orchestrator model ID configured for this blueprint." ) final String modelId,
             @ToolArg( description = "Concise task title." ) final String title,
             @ToolArg( description = "Optional detailed task description." ) final Optional<String> description,
             @ToolArg( description = "Priority label (for example P0, P1, P2) or zero-based rank." ) final String priority )
     {
         return McpToolExecutor.run( () -> workflowService.createTask(
-                planId,
+                BlueprintId.parse( blueprintId ),
                 agentId,
                 AgentRole.ORCHESTRATOR,
                 modelId,
@@ -81,9 +84,39 @@ public final class TaskMcpTools
     }
 
     /**
+     * Updates a task's title, description, or priority tier as the configured Orchestrator model.
+     *
+     * @param taskId task ID
+     * @param agentId orchestrator agent identifier
+     * @param modelId authorized orchestrator model ID
+     * @param title optional new title
+     * @param description optional new description
+     * @param priority optional new priority label ({@code P0..P(N-1)}) or rank
+     * @return update result including any preemption or tier-unlock side effects
+     */
+    @Tool( name = "update_task", description = "Update a task's title, description, or priority tier as the configured ORCHESTRATOR model." )
+    public TaskWorkflowService.UpdateTaskResult updateTask(
+            @ToolArg( description = "Task ID." ) final String taskId,
+            @ToolArg( description = "Orchestrator agent instance ID." ) final String agentId,
+            @ToolArg( description = "Authorized ORCHESTRATOR model ID." ) final String modelId,
+            @ToolArg( description = "Optional new task title." ) final Optional<String> title,
+            @ToolArg( description = "Optional new task description." ) final Optional<String> description,
+            @ToolArg( description = "Optional new priority (P0..P(N-1) or rank)." ) final Optional<String> priority )
+    {
+        return McpToolExecutor.run( () -> workflowService.updateTask(
+                TaskId.parse( taskId ),
+                agentId,
+                AgentRole.ORCHESTRATOR,
+                modelId,
+                title.orElse( null ),
+                description.orElse( null ),
+                priority.map( Priority::parse ).orElse( null ) ) );
+    }
+
+    /**
      * Atomically claims the next eligible task in the active priority tier for a configured Coder or Reviewer model.
      *
-     * @param planId overview plan ID
+     * @param blueprintId blueprint ID
      * @param agentId agent instance identifier
      * @param role {@code CODER} or {@code REVIEWER}
      * @param modelId model identifier authorized for {@code role}
@@ -91,15 +124,16 @@ public final class TaskMcpTools
      */
     @Tool( name = "claim_next_task", description = "Atomically claim the next eligible TODO task (role=CODER) or unassigned IN_REVIEW task (role=REVIEWER) in the highest active priority tier." )
     public ClaimTaskResponse claimNextTask(
-            @ToolArg( description = "Overview plan ID." ) final String planId,
+            @ToolArg( description = "Blueprint ID." ) final String blueprintId,
             @ToolArg( description = "Agent instance ID." ) final String agentId,
             @ToolArg( description = "Agent role: CODER or REVIEWER." ) final String role,
-            @ToolArg( description = "Model ID authorized for the given role on this plan." ) final String modelId )
+            @ToolArg( description = "Model ID authorized for the given role on this blueprint." ) final String modelId )
     {
         return McpToolExecutor.run( () ->
         {
             final AgentRole parsedRole = parseRole( role );
-            final Optional<Task> claimed = workflowService.claimNextTask( planId, agentId, parsedRole, modelId );
+            final Optional<Task> claimed = workflowService.claimNextTask(
+                    BlueprintId.parse( blueprintId ), agentId, parsedRole, modelId );
             return claimed
                     .map( task -> new ClaimTaskResponse(
                             true,
@@ -127,7 +161,7 @@ public final class TaskMcpTools
             @ToolArg( description = "Coder agent instance ID." ) final String agentId,
             @ToolArg( description = "Authorized CODER model ID." ) final String modelId )
     {
-        return McpToolExecutor.run( () -> workflowService.startTask( taskId, agentId, modelId ) );
+        return McpToolExecutor.run( () -> workflowService.startTask( TaskId.parse( taskId ), agentId, modelId ) );
     }
 
     /**
@@ -149,7 +183,7 @@ public final class TaskMcpTools
             @ToolArg( description = "Progress update note." ) final String note )
     {
         return McpToolExecutor.run( () -> workflowService.reportProgress(
-                taskId, agentId, modelId, progressPercent, note ) );
+                TaskId.parse( taskId ), agentId, modelId, progressPercent, note ) );
     }
 
     /**
@@ -161,15 +195,26 @@ public final class TaskMcpTools
      * @param summaryNote optional implementation summary for the reviewer
      * @return updated {@link Task} in {@code IN_REVIEW}
      */
-    @Tool( name = "submit_for_review", description = "Submit an IN_PROGRESS task for review (transitions to IN_REVIEW). Lower priority tiers stay locked until a Reviewer approves." )
+    @Tool( name = "submit_for_review", description = "Submit an IN_PROGRESS task for review (transitions to IN_REVIEW) with optional structured work evidence (branch/commit, changed files, test summary). Lower priority tiers stay locked until a Reviewer approves." )
     public Task submitForReview(
             @ToolArg( description = "Task ID." ) final String taskId,
             @ToolArg( description = "Coder agent instance ID." ) final String agentId,
             @ToolArg( description = "Authorized CODER model ID." ) final String modelId,
-            @ToolArg( description = "Optional summary of completed changes for the reviewer." ) final Optional<String> summaryNote )
+            @ToolArg( description = "Optional summary of completed changes for the reviewer." ) final Optional<String> summaryNote,
+            @ToolArg( description = "Optional git branch or commit SHA for reviewer verification." ) final Optional<String> branchOrCommit,
+            @ToolArg( description = "Optional list of modified file paths." ) final Optional<List<String>> changedFiles,
+            @ToolArg( description = "Optional test command executed (for example './gradlew test')." ) final Optional<String> testCommand,
+            @ToolArg( description = "Optional test result summary (for example '28 passed, 0 failed')." ) final Optional<String> testSummary,
+            @ToolArg( description = "Optional concise summary of behavioral diff." ) final Optional<String> diffSummary )
     {
+        final TaskEvidence evidence = new TaskEvidence(
+                branchOrCommit.orElse( "" ),
+                changedFiles.orElse( List.of() ),
+                testCommand.orElse( "" ),
+                testSummary.orElse( "" ),
+                diffSummary.orElse( "" ) );
         return McpToolExecutor.run( () -> workflowService.submitForReview(
-                taskId, agentId, modelId, summaryNote.orElse( "" ) ) );
+                TaskId.parse( taskId ), agentId, modelId, summaryNote.orElse( "" ), evidence ) );
     }
 
     /**
@@ -190,7 +235,7 @@ public final class TaskMcpTools
             @ToolArg( description = "Optional review approval note." ) final Optional<String> reviewNote )
     {
         return McpToolExecutor.run( () -> workflowService.approveTask(
-                taskId, agentId, modelId, reviewNote.orElse( "" ) ) );
+                TaskId.parse( taskId ), agentId, modelId, reviewNote.orElse( "" ) ) );
     }
 
     /**
@@ -210,7 +255,7 @@ public final class TaskMcpTools
             @ToolArg( description = "Required feedback describing requested changes." ) final String feedbackNote )
     {
         return McpToolExecutor.run( () -> workflowService.requestChanges(
-                taskId, agentId, modelId, feedbackNote ) );
+                TaskId.parse( taskId ), agentId, modelId, feedbackNote ) );
     }
 
     /**
@@ -232,7 +277,7 @@ public final class TaskMcpTools
             @ToolArg( description = "Explanation of why the task is blocked." ) final String reason )
     {
         return McpToolExecutor.run( () -> workflowService.blockTask(
-                taskId, agentId, parseRole( role ), modelId, reason ) );
+                TaskId.parse( taskId ), agentId, parseRole( role ), modelId, reason ) );
     }
 
     /**
@@ -252,7 +297,7 @@ public final class TaskMcpTools
             @ToolArg( description = "Reason for cancelling the task." ) final String reason )
     {
         return McpToolExecutor.run( () -> workflowService.cancelTask(
-                taskId, agentId, AgentRole.ORCHESTRATOR, modelId, reason ) );
+                TaskId.parse( taskId ), agentId, AgentRole.ORCHESTRATOR, modelId, reason ) );
     }
 
     /**
@@ -265,7 +310,7 @@ public final class TaskMcpTools
     public List<TaskEvent> getTaskEvents(
             @ToolArg( description = "Task ID." ) final String taskId )
     {
-        return McpToolExecutor.run( () -> workflowService.getTaskEvents( taskId ) );
+        return McpToolExecutor.run( () -> workflowService.getTaskEvents( TaskId.parse( taskId ) ) );
     }
 
     private static AgentRole parseRole( final String raw )

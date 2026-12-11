@@ -2,7 +2,7 @@ import { escapeHtml } from '../utils.js';
 
 /**
  * Interactive selector for 1 Orchestrator model, 1+ Coder models, and 1+ Reviewer models.
- * Supports both project-level defaults and per-plan overrides.
+ * Supports both project-level defaults and per-blueprint overrides.
  */
 class TeamConfigPanel extends HTMLElement {
   constructor() {
@@ -30,7 +30,7 @@ class TeamConfigPanel extends HTMLElement {
       return;
     }
     const t = this._team;
-    const isPlanOverride = t.planOverrideApplied;
+    const isBlueprintOverride = t.blueprintOverrideApplied;
 
     const summaryPills = `
       <div class="summary-bar">
@@ -47,7 +47,7 @@ class TeamConfigPanel extends HTMLElement {
           ${t.reviewerModelIds.map((m) => `<span class="pill reviewer">${escapeHtml(m)}</span>`).join('')}
         </div>
         <div class="summary-actions">
-          ${isPlanOverride ? `<span class="override-badge">Plan override active</span>` : `<span class="inherit-badge">Project defaults</span>`}
+          ${isBlueprintOverride ? `<span class="override-badge">Blueprint override active</span>` : `<span class="inherit-badge">Project defaults</span>`}
           <button class="btn-secondary" id="toggle-edit">${this._expanded ? 'Close team editor' : 'Configure models'}</button>
         </div>
       </div>
@@ -88,8 +88,8 @@ class TeamConfigPanel extends HTMLElement {
         </div>
         <div class="editor-footer">
           <button type="submit" class="btn-primary" data-target="PROJECT">Save as project defaults</button>
-          <button type="button" class="btn-secondary" id="save-plan-override">Apply as override for this plan</button>
-          ${isPlanOverride ? `<button type="button" class="btn-danger" id="clear-plan-override">Reset plan to project defaults</button>` : ''}
+          <button type="button" class="btn-secondary" id="save-blueprint-override">Apply as override for this blueprint</button>
+          ${isBlueprintOverride ? `<button type="button" class="btn-danger" id="clear-blueprint-override">Reset blueprint to project defaults</button>` : ''}
         </div>
       </form>
     ` : '';
@@ -255,18 +255,18 @@ class TeamConfigPanel extends HTMLElement {
         }));
       });
 
-      this.shadowRoot.getElementById('save-plan-override').addEventListener('click', () => {
-        this.dispatchEvent(new CustomEvent('save-plan-team-override', {
+      this.shadowRoot.getElementById('save-blueprint-override').addEventListener('click', () => {
+        this.dispatchEvent(new CustomEvent('save-blueprint-team-override', {
           detail: readSelection(),
           bubbles: true,
           composed: true
         }));
       });
 
-      const clearBtn = this.shadowRoot.getElementById('clear-plan-override');
+      const clearBtn = this.shadowRoot.getElementById('clear-blueprint-override');
       if (clearBtn) {
         clearBtn.addEventListener('click', () => {
-          this.dispatchEvent(new CustomEvent('clear-plan-team-override', {
+          this.dispatchEvent(new CustomEvent('clear-blueprint-team-override', {
             bubbles: true,
             composed: true
           }));

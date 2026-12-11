@@ -1,14 +1,19 @@
 package com.aidashboard.ui;
 
+import com.aidashboard.domain.Blueprint;
+import com.aidashboard.domain.BlueprintId;
+import com.aidashboard.domain.BlueprintSnapshot;
+import com.aidashboard.domain.BlueprintStatus;
 import com.aidashboard.domain.DomainValidationException;
-import com.aidashboard.domain.OverviewPlan;
-import com.aidashboard.domain.PlanSnapshot;
-import com.aidashboard.domain.PlanStatus;
+import com.aidashboard.domain.ModelTelemetry;
 import com.aidashboard.domain.Priority;
+import com.aidashboard.domain.ProjectId;
 import com.aidashboard.domain.ProjectSummary;
 import com.aidashboard.domain.TaskEvent;
+import com.aidashboard.domain.TaskId;
 import com.aidashboard.domain.TeamConfig;
-import com.aidashboard.service.PlanService;
+import com.aidashboard.service.BlueprintService;
+import com.aidashboard.service.ModelTelemetryService;
 import com.aidashboard.service.ProjectService;
 import com.aidashboard.service.TaskWorkflowService;
 import com.aidashboard.service.TeamConfigService;
@@ -31,7 +36,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Minimal browser UI endpoints exposing project, plan, team configuration, and manual task controls.
+ * Minimal browser UI endpoints exposing project, blueprint, team configuration, and manual task controls.
  *
  * <p>AI agents interact exclusively through the MCP tools in {@code com.aidashboard.mcp}; this resource exists solely
  * for the local Web Components UI.</p>
@@ -46,29 +51,33 @@ public final class UiDashboardResource
     private static final String HUMAN_ACTOR = "local-user";
 
     private final ProjectService projectService;
-    private final PlanService planService;
+    private final BlueprintService blueprintService;
     private final TeamConfigService teamConfigService;
     private final TaskWorkflowService taskWorkflowService;
+    private final ModelTelemetryService telemetryService;
 
     /**
      * Creates a new {@link UiDashboardResource}.
      *
      * @param projectService project service; must not be {@code null}
-     * @param planService plan service; must not be {@code null}
+     * @param blueprintService blueprint service; must not be {@code null}
      * @param teamConfigService team configuration service; must not be {@code null}
      * @param taskWorkflowService task workflow service; must not be {@code null}
+     * @param telemetryService model telemetry service; must not be {@code null}
      */
     @Inject
     public UiDashboardResource(
             final ProjectService projectService,
-            final PlanService planService,
+            final BlueprintService blueprintService,
             final TeamConfigService teamConfigService,
-            final TaskWorkflowService taskWorkflowService )
+            final TaskWorkflowService taskWorkflowService,
+            final ModelTelemetryService telemetryService )
     {
         this.projectService = Objects.requireNonNull( projectService, "projectService must not be null" );
-        this.planService = Objects.requireNonNull( planService, "planService must not be null" );
+        this.blueprintService = Objects.requireNonNull( blueprintService, "blueprintService must not be null" );
         this.teamConfigService = Objects.requireNonNull( teamConfigService, "teamConfigService must not be null" );
         this.taskWorkflowService = Objects.requireNonNull( taskWorkflowService, "taskWorkflowService must not be null" );
+        this.telemetryService = Objects.requireNonNull( telemetryService, "telemetryService must not be null" );
     }
 
     @GET
@@ -89,16 +98,17 @@ public final class UiDashboardResource
                 request.orchestratorModelId(),
                 request.coderModelIds(),
                 request.reviewerModelIds(),
-                request.initialPlanTitle(),
-                request.initialPlanSummary(),
-                request.priorityLevels() );
+                request.initialBlueprintTitle(),
+                request.initialBlueprintSummary(),
+                request.priorityLevels(),
+                Boolean.TRUE.equals( request.startImmediately() ) );
     }
 
     @GET
     @Path( "/projects/{projectId}/team" )
     public TeamConfig getProjectTeam( @PathParam( "projectId" ) final String projectId )
     {
-        return teamConfigService.getProjectTeam( projectId );
+        return teamConfigService.getProjectTeam( ProjectId.parse( projectId ) );
     }
 
     @PUT
@@ -109,53 +119,93 @@ public final class UiDashboardResource
     {
         Objects.requireNonNull( request, "request must not be null" );
         return teamConfigService.setProjectTeam(
-                projectId,
+                ProjectId.parse( projectId ),
                 request.orchestratorModelId(),
                 request.coderModelIds(),
                 request.reviewerModelIds() );
     }
 
     @GET
-    @Path( "/projects/{projectId}/plans" )
-    public List<OverviewPlan> listPlans( @PathParam( "projectId" ) final String projectId )
+    @Path( "/projects/{projectId}/telemetry" )
+    public List<ModelTelemetry> getProjectTelemetry( @PathParam( "projectId" ) final String projectId )
     {
-        return planService.listPlans( projectId );
+        return telemetryService.getProjectTelemetry( ProjectId.parse( projectId ) );
+    }
+
+    @GET
+    @Path( "/projects/{projectId}/blueprints" )
+    public List<Blueprint> listBlueprints( @PathParam( "projectId" ) final String projectId )
+    {
+        return blueprintService.listBlueprints( ProjectId.parse( projectId ) );
     }
 
     @POST
-    @Path( "/projects/{projectId}/plans" )
-    public OverviewPlan createPlan(
+    @Path( "/projects/{projectId}/blueprints" )
+    public Blueprint createBlueprint(
             @PathParam( "projectId" ) final String projectId,
-            final UiRequests.CreatePlanRequest request )
+            final UiRequests.CreateBlueprintRequest request )
     {
         Objects.requireNonNull( request, "request must not be null" );
-        return planService.createPlan(
-                projectId,
+        return blueprintService.createBlueprint(
+                ProjectId.parse( projectId ),
                 request.title(),
                 request.summaryMarkdown(),
                 request.priorityLevels(),
                 request.orchestratorOverride(),
                 request.coderOverrides(),
-                request.reviewerOverrides() );
+                request.reviewerOverrides(),
+                Boolean.TRUE.equals( request.startImmediately() ) );
+    }
+
+    @POST
+    @Path( "/blueprints/{blueprintId}/approve" )
+    @Consumes( MediaType.WILDCARD )
+    public Blueprint approveBlueprint( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return blueprintService.approveBlueprint( BlueprintId.parse( blueprintId ) );
+    }
+
+    @POST
+    @Path( "/blueprints/{blueprintId}/pause" )
+    @Consumes( MediaType.WILDCARD )
+    public Blueprint pauseBlueprint( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return blueprintService.pauseBlueprint( BlueprintId.parse( blueprintId ) );
+    }
+
+    @POST
+    @Path( "/blueprints/{blueprintId}/resume" )
+    @Consumes( MediaType.WILDCARD )
+    public Blueprint resumeBlueprint( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return blueprintService.resumeBlueprint( BlueprintId.parse( blueprintId ) );
+    }
+
+    @POST
+    @Path( "/blueprints/{blueprintId}/archive" )
+    @Consumes( MediaType.WILDCARD )
+    public Blueprint archiveBlueprint( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return blueprintService.archiveBlueprint( BlueprintId.parse( blueprintId ) );
     }
 
     @GET
-    @Path( "/plans/{planId}" )
-    public PlanSnapshot getPlanSnapshot( @PathParam( "planId" ) final String planId )
+    @Path( "/blueprints/{blueprintId}" )
+    public BlueprintSnapshot getBlueprintSnapshot( @PathParam( "blueprintId" ) final String blueprintId )
     {
-        return planService.getPlanSnapshot( planId );
+        return blueprintService.getBlueprintSnapshot( BlueprintId.parse( blueprintId ) );
     }
 
     @PATCH
-    @Path( "/plans/{planId}" )
-    public OverviewPlan updatePlan(
-            @PathParam( "planId" ) final String planId,
-            final UiRequests.UpdatePlanRequest request )
+    @Path( "/blueprints/{blueprintId}" )
+    public Blueprint updateBlueprint(
+            @PathParam( "blueprintId" ) final String blueprintId,
+            final UiRequests.UpdateBlueprintRequest request )
     {
         Objects.requireNonNull( request, "request must not be null" );
-        final PlanStatus status = request.status() == null ? null : parsePlanStatus( request.status() );
-        return planService.updatePlan(
-                planId,
+        final BlueprintStatus status = request.status() == null ? null : parseBlueprintStatus( request.status() );
+        return blueprintService.updateBlueprint(
+                BlueprintId.parse( blueprintId ),
                 request.title(),
                 request.summaryMarkdown(),
                 status,
@@ -163,41 +213,95 @@ public final class UiDashboardResource
     }
 
     @PUT
-    @Path( "/plans/{planId}/team-override" )
-    public TeamConfig setPlanTeamOverride(
-            @PathParam( "planId" ) final String planId,
+    @Path( "/blueprints/{blueprintId}/team-override" )
+    public TeamConfig setBlueprintTeamOverride(
+            @PathParam( "blueprintId" ) final String blueprintId,
             final UiRequests.TeamConfigRequest request )
     {
         Objects.requireNonNull( request, "request must not be null" );
-        return teamConfigService.setPlanTeamOverride(
-                planId,
+        return teamConfigService.setBlueprintTeamOverride(
+                BlueprintId.parse( blueprintId ),
                 request.orchestratorModelId(),
                 request.coderModelIds(),
                 request.reviewerModelIds() );
     }
 
     @DELETE
-    @Path( "/plans/{planId}/team-override" )
-    public TeamConfig clearPlanTeamOverride( @PathParam( "planId" ) final String planId )
+    @Path( "/blueprints/{blueprintId}/team-override" )
+    public TeamConfig clearBlueprintTeamOverride( @PathParam( "blueprintId" ) final String blueprintId )
     {
-        return teamConfigService.clearPlanTeamOverride( planId );
+        return teamConfigService.clearBlueprintTeamOverride( BlueprintId.parse( blueprintId ) );
     }
 
     @POST
-    @Path( "/plans/{planId}/tasks" )
+    @Path( "/blueprints/{blueprintId}/tasks" )
     public TaskWorkflowService.CreateTaskResult createTask(
-            @PathParam( "planId" ) final String planId,
+            @PathParam( "blueprintId" ) final String blueprintId,
             final UiRequests.CreateTaskRequest request )
     {
         Objects.requireNonNull( request, "request must not be null" );
         return taskWorkflowService.createTask(
-                planId,
+                BlueprintId.parse( blueprintId ),
                 HUMAN_ACTOR,
                 null,
                 null,
                 request.title(),
                 request.description(),
                 Priority.parse( request.priority() ) );
+    }
+
+    @PATCH
+    @Path( "/tasks/{taskId}" )
+    public TaskWorkflowService.UpdateTaskResult updateTask(
+            @PathParam( "taskId" ) final String taskId,
+            final UiRequests.UpdateTaskRequest request )
+    {
+        Objects.requireNonNull( request, "request must not be null" );
+        final Priority priority = ( request.priority() == null || request.priority().isBlank() )
+                ? null
+                : Priority.parse( request.priority() );
+        return taskWorkflowService.updateTask(
+                TaskId.parse( taskId ), HUMAN_ACTOR, null, null, request.title(), request.description(), priority );
+    }
+
+    @POST
+    @Path( "/tasks/{taskId}/comments" )
+    public Object addTaskComment(
+            @PathParam( "taskId" ) final String taskId,
+            final UiRequests.NoteRequest request )
+    {
+        Objects.requireNonNull( request, "request must not be null" );
+        return taskWorkflowService.addHumanComment( TaskId.parse( taskId ), HUMAN_ACTOR, request.note() );
+    }
+
+    @POST
+    @Path( "/tasks/{taskId}/release" )
+    public Object releaseTaskClaim(
+            @PathParam( "taskId" ) final String taskId,
+            final UiRequests.NoteRequest request )
+    {
+        final String note = request == null ? "" : request.note();
+        return taskWorkflowService.releaseClaim( TaskId.parse( taskId ), HUMAN_ACTOR, note );
+    }
+
+    @POST
+    @Path( "/tasks/{taskId}/human-approve" )
+    public TaskWorkflowService.TerminalTransitionResult approveTaskAsHuman(
+            @PathParam( "taskId" ) final String taskId,
+            final UiRequests.NoteRequest request )
+    {
+        final String note = request == null ? "" : request.note();
+        return taskWorkflowService.approveTaskAsHuman( TaskId.parse( taskId ), HUMAN_ACTOR, note );
+    }
+
+    @POST
+    @Path( "/tasks/{taskId}/human-request-changes" )
+    public Object requestChangesAsHuman(
+            @PathParam( "taskId" ) final String taskId,
+            final UiRequests.NoteRequest request )
+    {
+        Objects.requireNonNull( request, "request must not be null" );
+        return taskWorkflowService.requestChangesAsHuman( TaskId.parse( taskId ), HUMAN_ACTOR, request.note() );
     }
 
     @PATCH
@@ -211,16 +315,17 @@ public final class UiDashboardResource
         {
             throw new DomainValidationException( "action must not be blank" );
         }
+        final TaskId parsedTaskId = TaskId.parse( taskId );
         final String action = request.action().trim().toUpperCase( Locale.ROOT );
         final String note = request.note() == null ? "" : request.note().trim();
         return switch( action )
         {
             case "BLOCK_MANUAL" -> taskWorkflowService.blockTask(
-                    taskId, HUMAN_ACTOR, null, null, note.isEmpty() ? "Blocked manually from dashboard" : note );
-            case "UNBLOCK_MANUAL" -> taskWorkflowService.unblockTaskManually( taskId, HUMAN_ACTOR, note );
+                    parsedTaskId, HUMAN_ACTOR, null, null, note.isEmpty() ? "Blocked manually from dashboard" : note );
+            case "UNBLOCK_MANUAL" -> taskWorkflowService.unblockTaskManually( parsedTaskId, HUMAN_ACTOR, note );
             case "CANCEL" -> taskWorkflowService.cancelTask(
-                    taskId, HUMAN_ACTOR, null, null, note.isEmpty() ? "Cancelled from dashboard" : note );
-            case "REOPEN" -> taskWorkflowService.reopenTask( taskId, HUMAN_ACTOR, note );
+                    parsedTaskId, HUMAN_ACTOR, null, null, note.isEmpty() ? "Cancelled from dashboard" : note );
+            case "REOPEN" -> taskWorkflowService.reopenTask( parsedTaskId, HUMAN_ACTOR, note );
             default -> throw new DomainValidationException(
                     "Unsupported task action: '" + request.action()
                             + "'. Expected BLOCK_MANUAL, UNBLOCK_MANUAL, CANCEL, or REOPEN." );
@@ -231,7 +336,7 @@ public final class UiDashboardResource
     @Path( "/tasks/{taskId}/events" )
     public List<TaskEvent> getTaskEvents( @PathParam( "taskId" ) final String taskId )
     {
-        return taskWorkflowService.getTaskEvents( taskId );
+        return taskWorkflowService.getTaskEvents( TaskId.parse( taskId ) );
     }
 
     @GET
@@ -242,16 +347,16 @@ public final class UiDashboardResource
         return taskWorkflowService.getRecentEvents( limit );
     }
 
-    private static PlanStatus parsePlanStatus( final String raw )
+    private static BlueprintStatus parseBlueprintStatus( final String raw )
     {
         try
         {
-            return PlanStatus.valueOf( raw.trim().toUpperCase( Locale.ROOT ) );
+            return BlueprintStatus.valueOf( raw.trim().toUpperCase( Locale.ROOT ) );
         }
         catch( final IllegalArgumentException e )
         {
             throw new DomainValidationException(
-                    "Invalid plan status '" + raw + "'. Expected ACTIVE, COMPLETED, or ARCHIVED." );
+                    "Invalid blueprint status '" + raw + "'. Expected DRAFT, ACTIVE, PAUSED, COMPLETED, or ARCHIVED." );
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.aidashboard.persistence;
 
 import com.aidashboard.domain.Project;
+import com.aidashboard.domain.ProjectId;
 
 import java.util.List;
 import java.util.Optional;
@@ -23,7 +24,7 @@ public interface ProjectStore
      * @param projectId project identifier; must not be {@code null}
      * @return matching project if present
      */
-    Optional<Project> findById( String projectId );
+    Optional<Project> findById( ProjectId projectId );
 
     /**
      * Persists a new project.

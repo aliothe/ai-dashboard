@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * SQLite JDBC implementation of {@link TeamAssignmentStore}.
@@ -38,7 +39,7 @@ public final class JdbcTeamAssignmentStore implements TeamAssignmentStore
     }
 
     @Override
-    public List<TeamAssignment> findByScope( final TeamScopeType scopeType, final String scopeId )
+    public List<TeamAssignment> findByScope( final TeamScopeType scopeType, final UUID scopeId )
     {
         Objects.requireNonNull( scopeType, "scopeType must not be null" );
         Objects.requireNonNull( scopeId, "scopeId must not be null" );
@@ -48,16 +49,16 @@ public final class JdbcTeamAssignmentStore implements TeamAssignmentStore
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
             stmt.setString( 1, scopeType.name() );
-            stmt.setString( 2, scopeId );
+            stmt.setString( 2, scopeId.toString() );
             try( ResultSet rs = stmt.executeQuery() )
             {
                 final List<TeamAssignment> results = new ArrayList<>();
                 while( rs.next() )
                 {
                     results.add( new TeamAssignment(
-                            rs.getString( "id" ),
+                            UUID.fromString( rs.getString( "id" ) ),
                             TeamScopeType.valueOf( rs.getString( "scope_type" ) ),
-                            rs.getString( "scope_id" ),
+                            UUID.fromString( rs.getString( "scope_id" ) ),
                             AgentRole.valueOf( rs.getString( "role" ) ),
                             rs.getString( "model_id" ),
                             Instant.parse( rs.getString( "created_at" ) ) ) );
@@ -74,7 +75,7 @@ public final class JdbcTeamAssignmentStore implements TeamAssignmentStore
     @Override
     public void replaceForScope(
             final TeamScopeType scopeType,
-            final String scopeId,
+            final UUID scopeId,
             final List<TeamAssignment> assignments )
     {
         Objects.requireNonNull( scopeType, "scopeType must not be null" );
@@ -89,7 +90,7 @@ public final class JdbcTeamAssignmentStore implements TeamAssignmentStore
             try( PreparedStatement deleteStmt = conn.prepareStatement( deleteSql ) )
             {
                 deleteStmt.setString( 1, scopeType.name() );
-                deleteStmt.setString( 2, scopeId );
+                deleteStmt.setString( 2, scopeId.toString() );
                 deleteStmt.executeUpdate();
             }
             if( !assignments.isEmpty() )
@@ -98,9 +99,9 @@ public final class JdbcTeamAssignmentStore implements TeamAssignmentStore
                 {
                     for( final TeamAssignment assignment : assignments )
                     {
-                        insertStmt.setString( 1, assignment.id() );
+                        insertStmt.setString( 1, assignment.id().toString() );
                         insertStmt.setString( 2, scopeType.name() );
-                        insertStmt.setString( 3, scopeId );
+                        insertStmt.setString( 3, scopeId.toString() );
                         insertStmt.setString( 4, assignment.role().name() );
                         insertStmt.setString( 5, assignment.modelId() );
                         insertStmt.setString( 6, assignment.createdAt().toString() );

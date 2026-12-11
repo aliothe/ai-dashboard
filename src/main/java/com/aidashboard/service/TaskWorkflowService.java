@@ -4,18 +4,21 @@ import com.aidashboard.core.PriorityGatePolicy;
 import com.aidashboard.core.TeamConfigPolicy;
 import com.aidashboard.domain.AgentRole;
 import com.aidashboard.domain.BlockedReason;
+import com.aidashboard.domain.Blueprint;
+import com.aidashboard.domain.BlueprintId;
 import com.aidashboard.domain.DashboardEvent;
 import com.aidashboard.domain.DomainValidationException;
 import com.aidashboard.domain.InvalidTaskTransitionException;
-import com.aidashboard.domain.OverviewPlan;
 import com.aidashboard.domain.Priority;
 import com.aidashboard.domain.PriorityGateBlockedException;
 import com.aidashboard.domain.ResourceNotFoundException;
 import com.aidashboard.domain.Task;
 import com.aidashboard.domain.TaskEvent;
+import com.aidashboard.domain.TaskEvidence;
+import com.aidashboard.domain.TaskId;
 import com.aidashboard.domain.TaskStatus;
 import com.aidashboard.domain.TeamConfig;
-import com.aidashboard.persistence.PlanStore;
+import com.aidashboard.persistence.BlueprintStore;
 import com.aidashboard.persistence.TaskStore;
 import com.aidashboard.persistence.TransactionBoundary;
 import jakarta.inject.Inject;
@@ -40,7 +43,7 @@ import java.util.UUID;
 @Singleton
 public final class TaskWorkflowService
 {
-    private final PlanStore planStore;
+    private final BlueprintStore blueprintStore;
     private final TaskStore taskStore;
     private final TeamConfigService teamConfigService;
     private final TransactionBoundary transactionBoundary;
@@ -50,7 +53,7 @@ public final class TaskWorkflowService
     /**
      * Creates a new {@link TaskWorkflowService}.
      *
-     * @param planStore plan persistence store; must not be {@code null}
+     * @param blueprintStore blueprint persistence store; must not be {@code null}
      * @param taskStore task persistence store; must not be {@code null}
      * @param teamConfigService team configuration service; must not be {@code null}
      * @param transactionBoundary atomic transaction boundary; must not be {@code null}
@@ -59,14 +62,14 @@ public final class TaskWorkflowService
      */
     @Inject
     public TaskWorkflowService(
-            final PlanStore planStore,
+            final BlueprintStore blueprintStore,
             final TaskStore taskStore,
             final TeamConfigService teamConfigService,
             final TransactionBoundary transactionBoundary,
             final DashboardEventPublisher eventPublisher,
             final Clock clock )
     {
-        this.planStore = Objects.requireNonNull( planStore, "planStore must not be null" );
+        this.blueprintStore = Objects.requireNonNull( blueprintStore, "blueprintStore must not be null" );
         this.taskStore = Objects.requireNonNull( taskStore, "taskStore must not be null" );
         this.teamConfigService = Objects.requireNonNull( teamConfigService, "teamConfigService must not be null" );
         this.transactionBoundary = Objects.requireNonNull( transactionBoundary, "transactionBoundary must not be null" );
@@ -108,14 +111,36 @@ public final class TaskWorkflowService
         }
     }
 
+    /**
+     * Result returned when editing or reprioritizing a task, including any preemption or tier unlock side effects.
+     *
+     * @param task updated task
+     * @param preemptedTasks lower-priority tasks moved to {@code BLOCKED} if promoted
+     * @param unlockedPriorityTier newly active priority tier if demotion cleared a higher tier, or {@code null}
+     * @param autoUnblockedTasks previously preempted tasks automatically returned to {@code TODO}
+     */
+    public record UpdateTaskResult(
+            Task task,
+            List<Task> preemptedTasks,
+            String unlockedPriorityTier,
+            List<Task> autoUnblockedTasks )
+    {
+        public UpdateTaskResult
+        {
+            Objects.requireNonNull( task, "task must not be null" );
+            preemptedTasks = List.copyOf( Objects.requireNonNull( preemptedTasks, "preemptedTasks must not be null" ) );
+            autoUnblockedTasks = List.copyOf( Objects.requireNonNull( autoUnblockedTasks, "autoUnblockedTasks must not be null" ) );
+        }
+    }
+
     private record TxOutcome<T>( T value, List<DashboardEvent> events )
     {
     }
 
     /**
-     * Adds a task to an overview plan and preempts any lower-priority {@code IN_PROGRESS} tasks to {@code BLOCKED}.
+     * Adds a task to a blueprint and preempts any lower-priority {@code IN_PROGRESS} tasks to {@code BLOCKED}.
      *
-     * @param planId owning overview plan identifier
+     * @param blueprintId owning blueprint identifier
      * @param actorId agent or human identifier creating the task
      * @param agentRole optional {@link AgentRole} when created by an agent; pass {@code null} for local human UI actions
      * @param modelId model identifier when {@code agentRole != null}
@@ -125,7 +150,7 @@ public final class TaskWorkflowService
      * @return {@link CreateTaskResult} containing the new task and any preempted tasks
      */
     public CreateTaskResult createTask(
-            final String planId,
+            final BlueprintId blueprintId,
             final String actorId,
             final AgentRole agentRole,
             final String modelId,
@@ -133,25 +158,26 @@ public final class TaskWorkflowService
             final String description,
             final Priority priority )
     {
-        Objects.requireNonNull( planId, "planId must not be null" );
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
         requireNonBlank( actorId, "actorId" );
         Objects.requireNonNull( priority, "priority must not be null" );
 
         final Instant now = clock.instant();
         final TxOutcome<CreateTaskResult> outcome = transactionBoundary.inTransaction( () ->
         {
-            final OverviewPlan plan = requirePlan( planId );
-            priority.validateWithin( plan.priorityLevels() );
+            final Blueprint blueprint = requireBlueprint( blueprintId );
+            PriorityGatePolicy.assertBlueprintAllowsPlanning( blueprint );
+            priority.validateWithin( blueprint.priorityLevels() );
             if( agentRole != null )
             {
-                final TeamConfig team = teamConfigService.resolveForPlan( plan );
+                final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
                 TeamConfigPolicy.assertAuthorized( team, agentRole, modelId );
             }
 
-            final List<Task> existingTasks = taskStore.findByPlanId( planId );
+            final List<Task> existingTasks = taskStore.findByBlueprintId( blueprintId );
             final Task created = new Task(
-                    UUID.randomUUID().toString(),
-                    plan.id(),
+                    TaskId.random(),
+                    blueprint.id(),
                     title,
                     description,
                     priority,
@@ -169,7 +195,7 @@ public final class TaskWorkflowService
                     null );
             taskStore.insert( created );
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     created.id(),
                     actorId.trim(),
                     agentRole == null ? "HUMAN" : agentRole.name(),
@@ -183,14 +209,14 @@ public final class TaskWorkflowService
             final List<DashboardEvent> events = new ArrayList<>();
             events.add( DashboardEvent.of(
                     "task.updated",
-                    plan.projectId(),
-                    plan.id(),
+                    blueprint.projectId(),
+                    blueprint.id(),
                     created.id(),
                     "Created " + priority.label() + " task '" + created.title() + "'",
                     now ) );
 
             final List<Task> preempted = preemptLowerPriorityTasks(
-                    plan, created, existingTasks, actorId.trim(), agentRole, modelId, now, events );
+                    blueprint, created, existingTasks, actorId.trim(), agentRole, modelId, now, events );
             return new TxOutcome<>( new CreateTaskResult( created, preempted ), events );
         } );
 
@@ -202,31 +228,32 @@ public final class TaskWorkflowService
      * Atomically claims the oldest eligible task in the active priority tier for a configured {@code CODER} or
      * {@code REVIEWER} model.
      *
-     * @param planId overview plan identifier
+     * @param blueprintId blueprint identifier
      * @param agentId agent instance identifier
      * @param role {@link AgentRole#CODER} or {@link AgentRole#REVIEWER}
      * @param modelId model identifier presented by the agent
      * @return the claimed task, or {@link Optional#empty()} if no task is currently claimable in the active tier
      */
     public Optional<Task> claimNextTask(
-            final String planId,
+            final BlueprintId blueprintId,
             final String agentId,
             final AgentRole role,
             final String modelId )
     {
-        Objects.requireNonNull( planId, "planId must not be null" );
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
         requireNonBlank( agentId, "agentId" );
         Objects.requireNonNull( role, "role must not be null" );
 
         final Instant now = clock.instant();
         final TxOutcome<Optional<Task>> outcome = transactionBoundary.inTransaction( () ->
         {
-            final OverviewPlan plan = requirePlan( planId );
-            final TeamConfig team = teamConfigService.resolveForPlan( plan );
+            final Blueprint blueprint = requireBlueprint( blueprintId );
+            PriorityGatePolicy.assertBlueprintActiveForExecution( blueprint );
+            final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
             TeamConfigPolicy.assertAuthorized( team, role, modelId );
 
-            final List<Task> planTasks = taskStore.findByPlanId( planId );
-            final Optional<Task> candidateOpt = PriorityGatePolicy.findNextClaimableTask( role, planTasks );
+            final List<Task> blueprintTasks = taskStore.findByBlueprintId( blueprintId );
+            final Optional<Task> candidateOpt = PriorityGatePolicy.findNextClaimableTask( role, blueprintTasks );
             if( candidateOpt.isEmpty() )
             {
                 return new TxOutcome<>( Optional.empty(), List.of() );
@@ -240,7 +267,7 @@ public final class TaskWorkflowService
             {
                 claimed = new Task(
                         candidate.id(),
-                        candidate.planId(),
+                        candidate.blueprintId(),
                         candidate.title(),
                         candidate.description(),
                         candidate.priority(),
@@ -252,6 +279,7 @@ public final class TaskWorkflowService
                         candidate.reviewerAgent(),
                         candidate.reviewerModelId(),
                         candidate.latestNote(),
+                        candidate.evidence(),
                         candidate.version() + 1,
                         candidate.createdAt(),
                         now,
@@ -264,7 +292,7 @@ public final class TaskWorkflowService
             {
                 claimed = new Task(
                         candidate.id(),
-                        candidate.planId(),
+                        candidate.blueprintId(),
                         candidate.title(),
                         candidate.description(),
                         candidate.priority(),
@@ -276,6 +304,7 @@ public final class TaskWorkflowService
                         agentId.trim(),
                         modelId.trim(),
                         candidate.latestNote(),
+                        candidate.evidence(),
                         candidate.version() + 1,
                         candidate.createdAt(),
                         now,
@@ -287,7 +316,7 @@ public final class TaskWorkflowService
 
             assertOptimisticUpdate( taskStore.update( claimed, candidate.version() ), claimed.id() );
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     claimed.id(),
                     agentId.trim(),
                     role.name(),
@@ -299,8 +328,8 @@ public final class TaskWorkflowService
                     now ) );
             final DashboardEvent event = DashboardEvent.of(
                     "task.updated",
-                    plan.projectId(),
-                    plan.id(),
+                    blueprint.projectId(),
+                    blueprint.id(),
                     claimed.id(),
                     summary,
                     now );
@@ -319,7 +348,7 @@ public final class TaskWorkflowService
      * @param modelId coding model identifier
      * @return updated {@link Task} in {@link TaskStatus#IN_PROGRESS}
      */
-    public Task startTask( final String taskId, final String agentId, final String modelId )
+    public Task startTask( final TaskId taskId, final String agentId, final String modelId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( agentId, "agentId" );
@@ -328,12 +357,13 @@ public final class TaskWorkflowService
         final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
-            final TeamConfig team = teamConfigService.resolveForPlan( plan );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            PriorityGatePolicy.assertBlueprintActiveForExecution( blueprint );
+            final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
             TeamConfigPolicy.assertAuthorized( team, AgentRole.CODER, modelId );
 
-            final List<Task> planTasks = taskStore.findByPlanId( plan.id() );
-            PriorityGatePolicy.assertGateOpen( plan.id(), existing.id(), existing.priority(), planTasks );
+            final List<Task> blueprintTasks = taskStore.findByBlueprintId( blueprint.id() );
+            PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
 
             if( existing.status() != TaskStatus.TODO )
             {
@@ -343,7 +373,7 @@ public final class TaskWorkflowService
 
             final Task started = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -363,7 +393,7 @@ public final class TaskWorkflowService
             final String summary = agentId.trim() + " (" + modelId.trim() + ") started " + started.priority().label()
                     + " task '" + started.title() + "'";
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     started.id(),
                     agentId.trim(),
                     AgentRole.CODER.name(),
@@ -375,7 +405,7 @@ public final class TaskWorkflowService
                     now ) );
             return new TxOutcome<>(
                     started,
-                    List.of( DashboardEvent.of( "task.updated", plan.projectId(), plan.id(), started.id(), summary, now ) ) );
+                    List.of( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), started.id(), summary, now ) ) );
         } );
 
         eventPublisher.publishAll( outcome.events() );
@@ -393,7 +423,7 @@ public final class TaskWorkflowService
      * @return updated {@link Task}
      */
     public Task reportProgress(
-            final String taskId,
+            final TaskId taskId,
             final String agentId,
             final String modelId,
             final int progressPercent,
@@ -410,15 +440,16 @@ public final class TaskWorkflowService
         final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
-            final TeamConfig team = teamConfigService.resolveForPlan( plan );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            PriorityGatePolicy.assertBlueprintActiveForExecution( blueprint );
+            final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
             TeamConfigPolicy.assertAuthorized( team, AgentRole.CODER, modelId );
 
-            final List<Task> planTasks = taskStore.findByPlanId( plan.id() );
+            final List<Task> blueprintTasks = taskStore.findByBlueprintId( blueprint.id() );
             if( existing.status() == TaskStatus.BLOCKED
                     && existing.blockedReason() == BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY )
             {
-                PriorityGatePolicy.assertGateOpen( plan.id(), existing.id(), existing.priority(), planTasks );
+                PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
             }
             if( existing.status() != TaskStatus.IN_PROGRESS )
             {
@@ -426,12 +457,12 @@ public final class TaskWorkflowService
                         "Cannot report progress on task " + existing.id() + " in status " + existing.status()
                                 + "; expected IN_PROGRESS." );
             }
-            PriorityGatePolicy.assertGateOpen( plan.id(), existing.id(), existing.priority(), planTasks );
+            PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
 
             final String cleanNote = note == null ? "" : note.trim();
             final Task updated = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -451,7 +482,7 @@ public final class TaskWorkflowService
             final String summary = agentId.trim() + " (" + modelId.trim() + ") reported " + progressPercent + "% on '"
                     + updated.title() + "'" + ( cleanNote.isEmpty() ? "" : ": " + cleanNote );
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     updated.id(),
                     agentId.trim(),
                     AgentRole.CODER.name(),
@@ -463,7 +494,7 @@ public final class TaskWorkflowService
                     now ) );
             return new TxOutcome<>(
                     updated,
-                    List.of( DashboardEvent.of( "task.progress", plan.projectId(), plan.id(), updated.id(), summary, now ) ) );
+                    List.of( DashboardEvent.of( "task.progress", blueprint.projectId(), blueprint.id(), updated.id(), summary, now ) ) );
         } );
 
         eventPublisher.publishAll( outcome.events() );
@@ -480,27 +511,50 @@ public final class TaskWorkflowService
      * @return updated {@link Task} in {@link TaskStatus#IN_REVIEW}
      */
     public Task submitForReview(
-            final String taskId,
+            final TaskId taskId,
             final String agentId,
             final String modelId,
             final String summaryNote )
+    {
+        return submitForReview( taskId, agentId, modelId, summaryNote, TaskEvidence.empty() );
+    }
+
+    /**
+     * Submits an {@code IN_PROGRESS} task for review by a configured {@code REVIEWER} model with optional structured
+     * work evidence (branch/commit, changed files, test summary, diff summary).
+     *
+     * @param taskId task identifier
+     * @param agentId coding agent identifier
+     * @param modelId coding model identifier
+     * @param summaryNote summary of the implemented work
+     * @param evidence optional structured work evidence
+     * @return updated {@link Task} in {@link TaskStatus#IN_REVIEW}
+     */
+    public Task submitForReview(
+            final TaskId taskId,
+            final String agentId,
+            final String modelId,
+            final String summaryNote,
+            final TaskEvidence evidence )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( agentId, "agentId" );
 
         final Instant now = clock.instant();
+        final TaskEvidence resolvedEvidence = ( evidence == null || evidence.isEmpty() ) ? null : evidence;
         final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
-            final TeamConfig team = teamConfigService.resolveForPlan( plan );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            PriorityGatePolicy.assertBlueprintActiveForExecution( blueprint );
+            final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
             TeamConfigPolicy.assertAuthorized( team, AgentRole.CODER, modelId );
 
-            final List<Task> planTasks = taskStore.findByPlanId( plan.id() );
+            final List<Task> blueprintTasks = taskStore.findByBlueprintId( blueprint.id() );
             if( existing.status() == TaskStatus.BLOCKED
                     && existing.blockedReason() == BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY )
             {
-                PriorityGatePolicy.assertGateOpen( plan.id(), existing.id(), existing.priority(), planTasks );
+                PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
             }
             if( existing.status() != TaskStatus.IN_PROGRESS )
             {
@@ -508,12 +562,12 @@ public final class TaskWorkflowService
                         "Cannot submit task " + existing.id() + " for review from status " + existing.status()
                                 + "; expected IN_PROGRESS." );
             }
-            PriorityGatePolicy.assertGateOpen( plan.id(), existing.id(), existing.priority(), planTasks );
+            PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
 
             final String cleanNote = summaryNote == null ? "" : summaryNote.trim();
             final Task submitted = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -525,6 +579,7 @@ public final class TaskWorkflowService
                     null,
                     null,
                     cleanNote.isEmpty() ? existing.latestNote() : cleanNote,
+                    resolvedEvidence != null ? resolvedEvidence : existing.evidence(),
                     existing.version() + 1,
                     existing.createdAt(),
                     now,
@@ -533,7 +588,7 @@ public final class TaskWorkflowService
             final String summary = agentId.trim() + " (" + modelId.trim() + ") submitted '" + submitted.title()
                     + "' for review";
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     submitted.id(),
                     agentId.trim(),
                     AgentRole.CODER.name(),
@@ -546,7 +601,7 @@ public final class TaskWorkflowService
             return new TxOutcome<>(
                     submitted,
                     List.of( DashboardEvent.of(
-                            "task.review_requested", plan.projectId(), plan.id(), submitted.id(), summary, now ) ) );
+                            "task.review_requested", blueprint.projectId(), blueprint.id(), submitted.id(), summary, now ) ) );
         } );
 
         eventPublisher.publishAll( outcome.events() );
@@ -564,7 +619,7 @@ public final class TaskWorkflowService
      * @return {@link TerminalTransitionResult} containing the completed task and any unlocked/unblocked tasks
      */
     public TerminalTransitionResult approveTask(
-            final String taskId,
+            final TaskId taskId,
             final String agentId,
             final String modelId,
             final String reviewNote )
@@ -576,8 +631,9 @@ public final class TaskWorkflowService
         final TxOutcome<TerminalTransitionResult> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
-            final TeamConfig team = teamConfigService.resolveForPlan( plan );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            PriorityGatePolicy.assertBlueprintActiveForExecution( blueprint );
+            final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
             TeamConfigPolicy.assertAuthorized( team, AgentRole.REVIEWER, modelId );
 
             if( existing.status() != TaskStatus.IN_REVIEW )
@@ -586,13 +642,13 @@ public final class TaskWorkflowService
                         "Cannot approve task " + existing.id() + " from status " + existing.status()
                                 + "; expected IN_REVIEW." );
             }
-            final List<Task> planTasksBefore = taskStore.findByPlanId( plan.id() );
-            PriorityGatePolicy.assertGateOpen( plan.id(), existing.id(), existing.priority(), planTasksBefore );
+            final List<Task> blueprintTasksBefore = taskStore.findByBlueprintId( blueprint.id() );
+            PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasksBefore );
 
             final String cleanNote = reviewNote == null ? "" : reviewNote.trim();
             final Task approved = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -604,6 +660,7 @@ public final class TaskWorkflowService
                     agentId.trim(),
                     modelId.trim(),
                     cleanNote.isEmpty() ? existing.latestNote() : cleanNote,
+                    existing.evidence(),
                     existing.version() + 1,
                     existing.createdAt(),
                     now,
@@ -612,7 +669,7 @@ public final class TaskWorkflowService
             final String summary = agentId.trim() + " (" + modelId.trim() + ") approved " + approved.priority().label()
                     + " task '" + approved.title() + "'";
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     approved.id(),
                     agentId.trim(),
                     AgentRole.REVIEWER.name(),
@@ -624,10 +681,10 @@ public final class TaskWorkflowService
                     now ) );
 
             final List<DashboardEvent> events = new ArrayList<>();
-            events.add( DashboardEvent.of( "task.updated", plan.projectId(), plan.id(), approved.id(), summary, now ) );
+            events.add( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), approved.id(), summary, now ) );
 
             final TerminalTransitionResult result = handlePostTerminalUnlock(
-                    plan, approved, planTasksBefore, now, events );
+                    blueprint, approved, blueprintTasksBefore, now, events );
             return new TxOutcome<>( result, events );
         } );
 
@@ -646,7 +703,7 @@ public final class TaskWorkflowService
      * @return updated {@link Task} returned to {@link TaskStatus#TODO}
      */
     public Task requestChanges(
-            final String taskId,
+            final TaskId taskId,
             final String agentId,
             final String modelId,
             final String feedbackNote )
@@ -659,8 +716,9 @@ public final class TaskWorkflowService
         final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
-            final TeamConfig team = teamConfigService.resolveForPlan( plan );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            PriorityGatePolicy.assertBlueprintActiveForExecution( blueprint );
+            final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
             TeamConfigPolicy.assertAuthorized( team, AgentRole.REVIEWER, modelId );
 
             if( existing.status() != TaskStatus.IN_REVIEW )
@@ -669,13 +727,13 @@ public final class TaskWorkflowService
                         "Cannot request changes on task " + existing.id() + " from status " + existing.status()
                                 + "; expected IN_REVIEW." );
             }
-            final List<Task> planTasks = taskStore.findByPlanId( plan.id() );
-            PriorityGatePolicy.assertGateOpen( plan.id(), existing.id(), existing.priority(), planTasks );
+            final List<Task> blueprintTasks = taskStore.findByBlueprintId( blueprint.id() );
+            PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
 
             final String cleanFeedback = feedbackNote.trim();
             final Task returned = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -695,7 +753,7 @@ public final class TaskWorkflowService
             final String summary = agentId.trim() + " (" + modelId.trim() + ") requested changes on '"
                     + returned.title() + "': " + cleanFeedback;
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     returned.id(),
                     agentId.trim(),
                     AgentRole.REVIEWER.name(),
@@ -707,7 +765,7 @@ public final class TaskWorkflowService
                     now ) );
             return new TxOutcome<>(
                     returned,
-                    List.of( DashboardEvent.of( "task.updated", plan.projectId(), plan.id(), returned.id(), summary, now ) ) );
+                    List.of( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), returned.id(), summary, now ) ) );
         } );
 
         eventPublisher.publishAll( outcome.events() );
@@ -725,7 +783,7 @@ public final class TaskWorkflowService
      * @return updated {@link Task} in {@link TaskStatus#BLOCKED}
      */
     public Task blockTask(
-            final String taskId,
+            final TaskId taskId,
             final String actorId,
             final AgentRole agentRole,
             final String modelId,
@@ -739,10 +797,10 @@ public final class TaskWorkflowService
         final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
             if( agentRole != null )
             {
-                final TeamConfig team = teamConfigService.resolveForPlan( plan );
+                final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
                 TeamConfigPolicy.assertAuthorized( team, agentRole, modelId );
             }
             if( existing.status() != TaskStatus.IN_PROGRESS && existing.status() != TaskStatus.TODO )
@@ -753,7 +811,7 @@ public final class TaskWorkflowService
             final String cleanReason = reason.trim();
             final Task blocked = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -772,7 +830,7 @@ public final class TaskWorkflowService
             assertOptimisticUpdate( taskStore.update( blocked, existing.version() ), blocked.id() );
             final String summary = actorId.trim() + " blocked '" + blocked.title() + "': " + cleanReason;
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     blocked.id(),
                     actorId.trim(),
                     agentRole == null ? "HUMAN" : agentRole.name(),
@@ -784,7 +842,7 @@ public final class TaskWorkflowService
                     now ) );
             return new TxOutcome<>(
                     blocked,
-                    List.of( DashboardEvent.of( "task.updated", plan.projectId(), plan.id(), blocked.id(), summary, now ) ) );
+                    List.of( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), blocked.id(), summary, now ) ) );
         } );
 
         eventPublisher.publishAll( outcome.events() );
@@ -799,7 +857,7 @@ public final class TaskWorkflowService
      * @param note optional note explaining why the blocker is resolved
      * @return updated {@link Task} in {@link TaskStatus#TODO}
      */
-    public Task unblockTaskManually( final String taskId, final String actorId, final String note )
+    public Task unblockTaskManually( final TaskId taskId, final String actorId, final String note )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( actorId, "actorId" );
@@ -808,7 +866,7 @@ public final class TaskWorkflowService
         final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
             if( existing.status() != TaskStatus.BLOCKED || existing.blockedReason() != BlockedReason.MANUAL )
             {
                 throw new InvalidTaskTransitionException(
@@ -818,7 +876,7 @@ public final class TaskWorkflowService
             final String cleanNote = ( note == null || note.isBlank() ) ? "Manually unblocked" : note.trim();
             final Task unblocked = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -837,7 +895,7 @@ public final class TaskWorkflowService
             assertOptimisticUpdate( taskStore.update( unblocked, existing.version() ), unblocked.id() );
             final String summary = actorId.trim() + " manually unblocked '" + unblocked.title() + "'";
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     unblocked.id(),
                     actorId.trim(),
                     "HUMAN",
@@ -849,7 +907,7 @@ public final class TaskWorkflowService
                     now ) );
             return new TxOutcome<>(
                     unblocked,
-                    List.of( DashboardEvent.of( "task.updated", plan.projectId(), plan.id(), unblocked.id(), summary, now ) ) );
+                    List.of( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), unblocked.id(), summary, now ) ) );
         } );
 
         eventPublisher.publishAll( outcome.events() );
@@ -865,7 +923,7 @@ public final class TaskWorkflowService
      * @param reason reason for reopening
      * @return {@link CreateTaskResult} containing the reopened task and any preempted lower-priority tasks
      */
-    public CreateTaskResult reopenTask( final String taskId, final String actorId, final String reason )
+    public CreateTaskResult reopenTask( final TaskId taskId, final String actorId, final String reason )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( actorId, "actorId" );
@@ -874,17 +932,17 @@ public final class TaskWorkflowService
         final TxOutcome<CreateTaskResult> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
             if( !existing.status().isTerminal() )
             {
                 throw new InvalidTaskTransitionException(
                         "Cannot reopen task " + existing.id() + " from non-terminal status " + existing.status() );
             }
-            final List<Task> existingTasks = taskStore.findByPlanId( plan.id() );
+            final List<Task> existingTasks = taskStore.findByBlueprintId( blueprint.id() );
             final String cleanReason = ( reason == null || reason.isBlank() ) ? "Reopened task" : reason.trim();
             final Task reopened = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -904,7 +962,7 @@ public final class TaskWorkflowService
             final String summary = actorId.trim() + " reopened " + reopened.priority().label()
                     + " task '" + reopened.title() + "'";
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     reopened.id(),
                     actorId.trim(),
                     "HUMAN",
@@ -916,10 +974,10 @@ public final class TaskWorkflowService
                     now ) );
 
             final List<DashboardEvent> events = new ArrayList<>();
-            events.add( DashboardEvent.of( "task.updated", plan.projectId(), plan.id(), reopened.id(), summary, now ) );
+            events.add( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), reopened.id(), summary, now ) );
 
             final List<Task> preempted = preemptLowerPriorityTasks(
-                    plan, reopened, existingTasks, actorId.trim(), null, null, now, events );
+                    blueprint, reopened, existingTasks, actorId.trim(), null, null, now, events );
             return new TxOutcome<>( new CreateTaskResult( reopened, preempted ), events );
         } );
 
@@ -939,7 +997,7 @@ public final class TaskWorkflowService
      * @return {@link TerminalTransitionResult} containing the cancelled task and any unlocked/unblocked tasks
      */
     public TerminalTransitionResult cancelTask(
-            final String taskId,
+            final TaskId taskId,
             final String actorId,
             final AgentRole agentRole,
             final String modelId,
@@ -953,10 +1011,10 @@ public final class TaskWorkflowService
         final TxOutcome<TerminalTransitionResult> outcome = transactionBoundary.inTransaction( () ->
         {
             final Task existing = requireTask( taskId );
-            final OverviewPlan plan = requirePlan( existing.planId() );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
             if( agentRole != null )
             {
-                final TeamConfig team = teamConfigService.resolveForPlan( plan );
+                final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
                 TeamConfigPolicy.assertAuthorized( team, agentRole, modelId );
             }
             if( existing.status().isTerminal() )
@@ -964,11 +1022,11 @@ public final class TaskWorkflowService
                 throw new InvalidTaskTransitionException(
                         "Cannot cancel task " + existing.id() + " because it is already " + existing.status() );
             }
-            final List<Task> planTasksBefore = taskStore.findByPlanId( plan.id() );
+            final List<Task> blueprintTasksBefore = taskStore.findByBlueprintId( blueprint.id() );
             final String cleanReason = reason.trim();
             final Task cancelled = new Task(
                     existing.id(),
-                    existing.planId(),
+                    existing.blueprintId(),
                     existing.title(),
                     existing.description(),
                     existing.priority(),
@@ -988,7 +1046,7 @@ public final class TaskWorkflowService
             final String summary = actorId.trim() + " cancelled " + cancelled.priority().label()
                     + " task '" + cancelled.title() + "': " + cleanReason;
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     cancelled.id(),
                     actorId.trim(),
                     agentRole == null ? "HUMAN" : agentRole.name(),
@@ -1000,11 +1058,451 @@ public final class TaskWorkflowService
                     now ) );
 
             final List<DashboardEvent> events = new ArrayList<>();
-            events.add( DashboardEvent.of( "task.updated", plan.projectId(), plan.id(), cancelled.id(), summary, now ) );
+            events.add( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), cancelled.id(), summary, now ) );
 
             final TerminalTransitionResult result = handlePostTerminalUnlock(
-                    plan, cancelled, planTasksBefore, now, events );
+                    blueprint, cancelled, blueprintTasksBefore, now, events );
             return new TxOutcome<>( result, events );
+        } );
+
+        eventPublisher.publishAll( outcome.events() );
+        return outcome.value();
+    }
+
+    /**
+     * Updates a task's title, description, or priority tier while preserving priority-gate invariants.
+     *
+     * <p>Promoting a non-terminal task above running lower-priority tasks preempts them to {@code BLOCKED}. Demoting
+     * a task out of the active tier triggers automatic tier unlocking and unblocking of preempted tasks if no other
+     * higher-priority tasks remain open.</p>
+     *
+     * @param taskId task identifier
+     * @param actorId human or orchestrator identifier
+     * @param agentRole optional {@link AgentRole} ({@code null} for local human UI actions)
+     * @param modelId model identifier when {@code agentRole != null}
+     * @param title optional new title
+     * @param description optional new description
+     * @param newPriority optional new priority tier
+     * @return {@link UpdateTaskResult} containing the updated task and any preemption/unlock effects
+     */
+    public UpdateTaskResult updateTask(
+            final TaskId taskId,
+            final String actorId,
+            final AgentRole agentRole,
+            final String modelId,
+            final String title,
+            final String description,
+            final Priority newPriority )
+    {
+        Objects.requireNonNull( taskId, "taskId must not be null" );
+        requireNonBlank( actorId, "actorId" );
+
+        final Instant now = clock.instant();
+        final TxOutcome<UpdateTaskResult> outcome = transactionBoundary.inTransaction( () ->
+        {
+            final Task existing = requireTask( taskId );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            PriorityGatePolicy.assertBlueprintAllowsPlanning( blueprint );
+            if( agentRole != null )
+            {
+                final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
+                TeamConfigPolicy.assertAuthorized( team, agentRole, modelId );
+            }
+
+            final Priority targetPriority = newPriority != null ? newPriority : existing.priority();
+            targetPriority.validateWithin( blueprint.priorityLevels() );
+            final boolean priorityChanged = !targetPriority.equals( existing.priority() );
+            if( priorityChanged && existing.status().isTerminal() )
+            {
+                throw new InvalidTaskTransitionException(
+                        "Cannot change priority of terminal task " + existing.id() + " (" + existing.status() + ")." );
+            }
+
+            final List<Task> blueprintTasksBefore = taskStore.findByBlueprintId( blueprint.id() );
+            final List<Task> otherTasks = blueprintTasksBefore.stream()
+                    .filter( t -> !t.id().equals( existing.id() ) )
+                    .toList();
+
+            TaskStatus nextStatus = existing.status();
+            BlockedReason nextBlockedReason = existing.blockedReason();
+            String nextNote = existing.latestNote();
+            if( priorityChanged && existing.status() == TaskStatus.IN_PROGRESS
+                    && !PriorityGatePolicy.blockingTasksFor( targetPriority, otherTasks ).isEmpty() )
+            {
+                nextStatus = TaskStatus.BLOCKED;
+                nextBlockedReason = BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY;
+                nextNote = "Moved to BLOCKED after reprioritization to " + targetPriority.label()
+                        + " while higher-priority tasks remain open";
+            }
+
+            final Task updated = new Task(
+                    existing.id(),
+                    existing.blueprintId(),
+                    title != null ? title : existing.title(),
+                    description != null ? description : existing.description(),
+                    targetPriority,
+                    nextStatus,
+                    nextBlockedReason,
+                    existing.progressPercent(),
+                    existing.coderAgent(),
+                    existing.coderModelId(),
+                    existing.reviewerAgent(),
+                    existing.reviewerModelId(),
+                    nextNote,
+                    existing.evidence(),
+                    existing.version() + 1,
+                    existing.createdAt(),
+                    now,
+                    existing.completedAt() );
+            assertOptimisticUpdate( taskStore.update( updated, existing.version() ), updated.id() );
+
+            final String changeMsg = priorityChanged
+                    ? "Updated task '" + updated.title() + "' (priority " + existing.priority().label()
+                            + " -> " + updated.priority().label() + ")"
+                    : "Updated task '" + updated.title() + "'";
+            taskStore.insertEvent( new TaskEvent(
+                    UUID.randomUUID(),
+                    updated.id(),
+                    actorId.trim(),
+                    agentRole == null ? "HUMAN" : agentRole.name(),
+                    modelId,
+                    priorityChanged ? "REPRIORITIZED" : "UPDATED",
+                    changeMsg,
+                    updated.progressPercent(),
+                    "{}",
+                    now ) );
+
+            final List<DashboardEvent> events = new ArrayList<>();
+            events.add( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), updated.id(), changeMsg, now ) );
+
+            List<Task> preempted = List.of();
+            String unlockedTier = null;
+            List<Task> autoUnblocked = List.of();
+            if( priorityChanged && !updated.status().isTerminal() )
+            {
+                if( targetPriority.isHigherThan( existing.priority() ) )
+                {
+                    preempted = preemptLowerPriorityTasks(
+                            blueprint, updated, otherTasks, actorId.trim(), agentRole, modelId, now, events );
+                }
+                else
+                {
+                    final TerminalTransitionResult unlock = handlePostTerminalUnlock(
+                            blueprint, updated, blueprintTasksBefore, now, events );
+                    unlockedTier = unlock.unlockedPriorityTier();
+                    autoUnblocked = unlock.autoUnblockedTasks();
+                }
+            }
+            return new TxOutcome<>( new UpdateTaskResult( updated, preempted, unlockedTier, autoUnblocked ), events );
+        } );
+
+        eventPublisher.publishAll( outcome.events() );
+        return outcome.value();
+    }
+
+    /**
+     * Appends a human guidance comment to a task so agents see the instructions in {@code latestNote} and
+     * {@code get_task_events}.
+     *
+     * @param taskId task identifier
+     * @param actorId human identifier
+     * @param comment guidance note; must not be blank
+     * @return updated {@link Task}
+     */
+    public Task addHumanComment( final TaskId taskId, final String actorId, final String comment )
+    {
+        Objects.requireNonNull( taskId, "taskId must not be null" );
+        requireNonBlank( actorId, "actorId" );
+        requireNonBlank( comment, "comment" );
+
+        final Instant now = clock.instant();
+        final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
+        {
+            final Task existing = requireTask( taskId );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            final String cleanComment = comment.trim();
+            final Task updated = new Task(
+                    existing.id(),
+                    existing.blueprintId(),
+                    existing.title(),
+                    existing.description(),
+                    existing.priority(),
+                    existing.status(),
+                    existing.blockedReason(),
+                    existing.progressPercent(),
+                    existing.coderAgent(),
+                    existing.coderModelId(),
+                    existing.reviewerAgent(),
+                    existing.reviewerModelId(),
+                    cleanComment,
+                    existing.evidence(),
+                    existing.version() + 1,
+                    existing.createdAt(),
+                    now,
+                    existing.completedAt() );
+            assertOptimisticUpdate( taskStore.update( updated, existing.version() ), updated.id() );
+            final String summary = actorId.trim() + " added guidance on '" + updated.title() + "': " + cleanComment;
+            taskStore.insertEvent( new TaskEvent(
+                    UUID.randomUUID(),
+                    updated.id(),
+                    actorId.trim(),
+                    "HUMAN",
+                    null,
+                    "HUMAN_GUIDANCE",
+                    cleanComment,
+                    updated.progressPercent(),
+                    "{}",
+                    now ) );
+            return new TxOutcome<>(
+                    updated,
+                    List.of( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), updated.id(), summary, now ) ) );
+        } );
+
+        eventPublisher.publishAll( outcome.events() );
+        return outcome.value();
+    }
+
+    /**
+     * Releases a wedged or crashed agent claim on an {@code IN_PROGRESS} or assigned {@code IN_REVIEW} task without
+     * losing task history.
+     *
+     * @param taskId task identifier
+     * @param actorId human identifier
+     * @param reason optional explanation for releasing the claim
+     * @return updated {@link Task}
+     */
+    public Task releaseClaim( final TaskId taskId, final String actorId, final String reason )
+    {
+        Objects.requireNonNull( taskId, "taskId must not be null" );
+        requireNonBlank( actorId, "actorId" );
+
+        final Instant now = clock.instant();
+        final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
+        {
+            final Task existing = requireTask( taskId );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            final String cleanReason = ( reason == null || reason.isBlank() )
+                    ? "Claim released by user"
+                    : reason.trim();
+
+            final Task released;
+            final String eventType;
+            if( existing.status() == TaskStatus.IN_PROGRESS )
+            {
+                released = new Task(
+                        existing.id(),
+                        existing.blueprintId(),
+                        existing.title(),
+                        existing.description(),
+                        existing.priority(),
+                        TaskStatus.TODO,
+                        BlockedReason.NONE,
+                        existing.progressPercent(),
+                        null,
+                        null,
+                        existing.reviewerAgent(),
+                        existing.reviewerModelId(),
+                        cleanReason,
+                        existing.version() + 1,
+                        existing.createdAt(),
+                        now,
+                        null );
+                eventType = "CLAIM_RELEASED";
+            }
+            else if( existing.status() == TaskStatus.IN_REVIEW && existing.reviewerAgent() != null )
+            {
+                released = new Task(
+                        existing.id(),
+                        existing.blueprintId(),
+                        existing.title(),
+                        existing.description(),
+                        existing.priority(),
+                        TaskStatus.IN_REVIEW,
+                        BlockedReason.NONE,
+                        existing.progressPercent(),
+                        existing.coderAgent(),
+                        existing.coderModelId(),
+                        null,
+                        null,
+                        cleanReason,
+                        existing.version() + 1,
+                        existing.createdAt(),
+                        now,
+                        null );
+                eventType = "REVIEW_CLAIM_RELEASED";
+            }
+            else
+            {
+                throw new InvalidTaskTransitionException(
+                        "Cannot release claim on task " + existing.id()
+                                + " unless it is IN_PROGRESS or an assigned IN_REVIEW task." );
+            }
+
+            assertOptimisticUpdate( taskStore.update( released, existing.version() ), released.id() );
+            final String summary = actorId.trim() + " released claim on '" + released.title() + "': " + cleanReason;
+            taskStore.insertEvent( new TaskEvent(
+                    UUID.randomUUID(),
+                    released.id(),
+                    actorId.trim(),
+                    "HUMAN",
+                    null,
+                    eventType,
+                    cleanReason,
+                    released.progressPercent(),
+                    "{}",
+                    now ) );
+            return new TxOutcome<>(
+                    released,
+                    List.of( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), released.id(), summary, now ) ) );
+        } );
+
+        eventPublisher.publishAll( outcome.events() );
+        return outcome.value();
+    }
+
+    /**
+     * Approves an {@code IN_REVIEW} task directly as a human reviewer while preserving strict priority gating and
+     * automatic tier unlocking.
+     *
+     * @param taskId task identifier
+     * @param actorId human identifier
+     * @param reviewNote optional approval note
+     * @return {@link TerminalTransitionResult}
+     */
+    public TerminalTransitionResult approveTaskAsHuman(
+            final TaskId taskId,
+            final String actorId,
+            final String reviewNote )
+    {
+        Objects.requireNonNull( taskId, "taskId must not be null" );
+        requireNonBlank( actorId, "actorId" );
+
+        final Instant now = clock.instant();
+        final TxOutcome<TerminalTransitionResult> outcome = transactionBoundary.inTransaction( () ->
+        {
+            final Task existing = requireTask( taskId );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            if( existing.status() != TaskStatus.IN_REVIEW )
+            {
+                throw new InvalidTaskTransitionException(
+                        "Cannot approve task " + existing.id() + " from status " + existing.status()
+                                + "; expected IN_REVIEW." );
+            }
+            final List<Task> blueprintTasksBefore = taskStore.findByBlueprintId( blueprint.id() );
+            PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasksBefore );
+
+            final String cleanNote = ( reviewNote == null || reviewNote.isBlank() )
+                    ? "Approved by human reviewer"
+                    : reviewNote.trim();
+            final Task approved = new Task(
+                    existing.id(),
+                    existing.blueprintId(),
+                    existing.title(),
+                    existing.description(),
+                    existing.priority(),
+                    TaskStatus.DONE,
+                    BlockedReason.NONE,
+                    100,
+                    existing.coderAgent(),
+                    existing.coderModelId(),
+                    actorId.trim(),
+                    null,
+                    cleanNote,
+                    existing.evidence(),
+                    existing.version() + 1,
+                    existing.createdAt(),
+                    now,
+                    now );
+            assertOptimisticUpdate( taskStore.update( approved, existing.version() ), approved.id() );
+            final String summary = actorId.trim() + " approved " + approved.priority().label()
+                    + " task '" + approved.title() + "' as human reviewer";
+            taskStore.insertEvent( new TaskEvent(
+                    UUID.randomUUID(),
+                    approved.id(),
+                    actorId.trim(),
+                    "HUMAN",
+                    null,
+                    "APPROVED",
+                    cleanNote,
+                    100,
+                    "{}",
+                    now ) );
+
+            final List<DashboardEvent> events = new ArrayList<>();
+            events.add( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), approved.id(), summary, now ) );
+            final TerminalTransitionResult result = handlePostTerminalUnlock(
+                    blueprint, approved, blueprintTasksBefore, now, events );
+            return new TxOutcome<>( result, events );
+        } );
+
+        eventPublisher.publishAll( outcome.events() );
+        return outcome.value();
+    }
+
+    /**
+     * Requests changes on an {@code IN_REVIEW} task directly as a human reviewer, returning it to {@code TODO} with
+     * actionable feedback.
+     *
+     * @param taskId task identifier
+     * @param actorId human identifier
+     * @param feedbackNote required explanation of requested changes
+     * @return updated {@link Task} returned to {@link TaskStatus#TODO}
+     */
+    public Task requestChangesAsHuman(
+            final TaskId taskId,
+            final String actorId,
+            final String feedbackNote )
+    {
+        Objects.requireNonNull( taskId, "taskId must not be null" );
+        requireNonBlank( actorId, "actorId" );
+        requireNonBlank( feedbackNote, "feedbackNote" );
+
+        final Instant now = clock.instant();
+        final TxOutcome<Task> outcome = transactionBoundary.inTransaction( () ->
+        {
+            final Task existing = requireTask( taskId );
+            final Blueprint blueprint = requireBlueprint( existing.blueprintId() );
+            if( existing.status() != TaskStatus.IN_REVIEW )
+            {
+                throw new InvalidTaskTransitionException(
+                        "Cannot request changes on task " + existing.id() + " from status " + existing.status()
+                                + "; expected IN_REVIEW." );
+            }
+            final String cleanFeedback = feedbackNote.trim();
+            final Task returned = new Task(
+                    existing.id(),
+                    existing.blueprintId(),
+                    existing.title(),
+                    existing.description(),
+                    existing.priority(),
+                    TaskStatus.TODO,
+                    BlockedReason.NONE,
+                    existing.progressPercent(),
+                    existing.coderAgent(),
+                    existing.coderModelId(),
+                    null,
+                    null,
+                    cleanFeedback,
+                    existing.version() + 1,
+                    existing.createdAt(),
+                    now,
+                    null );
+            assertOptimisticUpdate( taskStore.update( returned, existing.version() ), returned.id() );
+            final String summary = actorId.trim() + " requested changes on '" + returned.title() + "': " + cleanFeedback;
+            taskStore.insertEvent( new TaskEvent(
+                    UUID.randomUUID(),
+                    returned.id(),
+                    actorId.trim(),
+                    "HUMAN",
+                    null,
+                    "CHANGES_REQUESTED",
+                    cleanFeedback,
+                    returned.progressPercent(),
+                    "{}",
+                    now ) );
+            return new TxOutcome<>(
+                    returned,
+                    List.of( DashboardEvent.of( "task.updated", blueprint.projectId(), blueprint.id(), returned.id(), summary, now ) ) );
         } );
 
         eventPublisher.publishAll( outcome.events() );
@@ -1017,7 +1515,7 @@ public final class TaskWorkflowService
      * @param taskId task identifier; must not be {@code null}
      * @return unmodifiable list of {@link TaskEvent}
      */
-    public List<TaskEvent> getTaskEvents( final String taskId )
+    public List<TaskEvent> getTaskEvents( final TaskId taskId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireTask( taskId );
@@ -1036,7 +1534,7 @@ public final class TaskWorkflowService
     }
 
     private List<Task> preemptLowerPriorityTasks(
-            final OverviewPlan plan,
+            final Blueprint blueprint,
             final Task incomingTask,
             final List<Task> existingTasks,
             final String actorId,
@@ -1057,7 +1555,7 @@ public final class TaskWorkflowService
                     + " task '" + incomingTask.title() + "' (" + incomingTask.id() + ")";
             final Task blocked = new Task(
                     running.id(),
-                    running.planId(),
+                    running.blueprintId(),
                     running.title(),
                     running.description(),
                     running.priority(),
@@ -1075,7 +1573,7 @@ public final class TaskWorkflowService
                     null );
             assertOptimisticUpdate( taskStore.update( blocked, running.version() ), blocked.id() );
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     blocked.id(),
                     actorId,
                     agentRole == null ? "SYSTEM" : agentRole.name(),
@@ -1087,8 +1585,8 @@ public final class TaskWorkflowService
                     now ) );
             events.add( DashboardEvent.of(
                     "task.preempted",
-                    plan.projectId(),
-                    plan.id(),
+                    blueprint.projectId(),
+                    blueprint.id(),
                     blocked.id(),
                     blocked.priority().label() + " task '" + blocked.title() + "' moved to BLOCKED: " + note,
                     now ) );
@@ -1098,20 +1596,20 @@ public final class TaskWorkflowService
     }
 
     private TerminalTransitionResult handlePostTerminalUnlock(
-            final OverviewPlan plan,
+            final Blueprint blueprint,
             final Task terminalTask,
-            final List<Task> planTasksBefore,
+            final List<Task> blueprintTasksBefore,
             final Instant now,
             final List<DashboardEvent> events )
     {
-        final Optional<Priority> activeBefore = PriorityGatePolicy.activePriorityTier( planTasksBefore );
-        final List<Task> planTasksAfter = taskStore.findByPlanId( plan.id() );
-        final Optional<Priority> activeAfter = PriorityGatePolicy.activePriorityTier( planTasksAfter );
+        final Optional<Priority> activeBefore = PriorityGatePolicy.activePriorityTier( blueprintTasksBefore );
+        final List<Task> blueprintTasksAfter = taskStore.findByBlueprintId( blueprint.id() );
+        final Optional<Priority> activeAfter = PriorityGatePolicy.activePriorityTier( blueprintTasksAfter );
 
         final boolean tierAdvanced = activeBefore.isPresent()
                 && ( activeAfter.isEmpty() || activeAfter.get().rank() > activeBefore.get().rank() );
 
-        final List<Task> toUnblock = PriorityGatePolicy.tasksToAutoUnblock( planTasksAfter );
+        final List<Task> toUnblock = PriorityGatePolicy.tasksToAutoUnblock( blueprintTasksAfter );
         final List<Task> unblockedTasks = new ArrayList<>( toUnblock.size() );
         for( final Task preempted : toUnblock )
         {
@@ -1119,7 +1617,7 @@ public final class TaskWorkflowService
                     + terminalTask.priority().label() + " completed";
             final Task restored = new Task(
                     preempted.id(),
-                    preempted.planId(),
+                    preempted.blueprintId(),
                     preempted.title(),
                     preempted.description(),
                     preempted.priority(),
@@ -1137,7 +1635,7 @@ public final class TaskWorkflowService
                     null );
             assertOptimisticUpdate( taskStore.update( restored, preempted.version() ), restored.id() );
             taskStore.insertEvent( new TaskEvent(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     restored.id(),
                     "system",
                     "SYSTEM",
@@ -1149,8 +1647,8 @@ public final class TaskWorkflowService
                     now ) );
             events.add( DashboardEvent.of(
                     "task.updated",
-                    plan.projectId(),
-                    plan.id(),
+                    blueprint.projectId(),
+                    blueprint.id(),
                     restored.id(),
                     restored.priority().label() + " task '" + restored.title() + "' returned to TODO",
                     now ) );
@@ -1162,12 +1660,12 @@ public final class TaskWorkflowService
         {
             unlockedTierLabel = activeAfter.map( Priority::label ).orElse( "ALL_COMPLETE" );
             final String unlockSummary = activeAfter.isPresent()
-                    ? "Priority tier " + activeAfter.get().label() + " unlocked on plan '" + plan.title() + "'"
-                    : "All priority tiers completed on plan '" + plan.title() + "'";
+                    ? "Priority tier " + activeAfter.get().label() + " unlocked on blueprint '" + blueprint.title() + "'"
+                    : "All priority tiers completed on blueprint '" + blueprint.title() + "'";
             events.add( DashboardEvent.of(
                     "tier.unlocked",
-                    plan.projectId(),
-                    plan.id(),
+                    blueprint.projectId(),
+                    blueprint.id(),
                     terminalTask.id(),
                     unlockSummary,
                     now ) );
@@ -1175,13 +1673,13 @@ public final class TaskWorkflowService
         return new TerminalTransitionResult( terminalTask, unlockedTierLabel, unblockedTasks );
     }
 
-    private OverviewPlan requirePlan( final String planId )
+    private Blueprint requireBlueprint( final BlueprintId blueprintId )
     {
-        return planStore.findById( planId )
-                .orElseThrow( () -> ResourceNotFoundException.of( "Plan", planId ) );
+        return blueprintStore.findById( blueprintId )
+                .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
     }
 
-    private Task requireTask( final String taskId )
+    private Task requireTask( final TaskId taskId )
     {
         return taskStore.findById( taskId )
                 .orElseThrow( () -> ResourceNotFoundException.of( "Task", taskId ) );
@@ -1195,7 +1693,7 @@ public final class TaskWorkflowService
         }
     }
 
-    private static void assertOptimisticUpdate( final boolean updated, final String taskId )
+    private static void assertOptimisticUpdate( final boolean updated, final TaskId taskId )
     {
         if( !updated )
         {

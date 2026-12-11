@@ -2,6 +2,7 @@ package com.aidashboard.service
 
 import com.aidashboard.domain.AgentRole
 import com.aidashboard.domain.BlockedReason
+import com.aidashboard.domain.BlueprintId
 import com.aidashboard.domain.DomainValidationException
 import com.aidashboard.domain.Priority
 import com.aidashboard.domain.PriorityGateBlockedException
@@ -19,7 +20,7 @@ class PriorityGateAndPreemptionSpec extends Specification
     Path tempDir
 
     SqliteTestHarness harness
-    String planId
+    BlueprintId blueprintId
 
     def setup()
     {
@@ -32,18 +33,19 @@ class PriorityGateAndPreemptionSpec extends Specification
                 [ "gemini-2.5-pro" ],
                 "Phase 1",
                 "Initial milestone",
-                null )
-        planId = created.defaultPlan().id()
+                null,
+                true )
+        blueprintId = created.defaultBlueprint().id()
     }
 
-    def "default plan uses 3 priority levels and rejects out-of-range priorities or shrinking below existing tasks"()
+    def "default blueprint uses 3 priority levels and rejects out-of-range priorities or shrinking below existing tasks"()
     {
         expect:
-        harness.planService.getPlanSnapshot( planId ).plan().priorityLevels() == 3
+        harness.blueprintService.getBlueprintSnapshot( blueprintId ).blueprint().priorityLevels() == 3
 
         when:
         harness.taskWorkflowService.createTask(
-                planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "Too low", "", Priority.ofRank( 3 ) )
 
         then:
@@ -51,9 +53,9 @@ class PriorityGateAndPreemptionSpec extends Specification
 
         when:
         harness.taskWorkflowService.createTask(
-                planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "P2 task", "", Priority.ofRank( 2 ) )
-        harness.planService.updatePlan( planId, null, null, null, 2 )
+        harness.blueprintService.updateBlueprint( blueprintId, null, null, null, 2 )
 
         then:
         thrown( DomainValidationException )
@@ -63,10 +65,10 @@ class PriorityGateAndPreemptionSpec extends Specification
     {
         given:
         Task p0 = harness.taskWorkflowService.createTask(
-                planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "Build schema", "", Priority.ofRank( 0 ) ).task()
         Task p1 = harness.taskWorkflowService.createTask(
-                planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "Build UI", "", Priority.ofRank( 1 ) ).task()
 
         when: "coder attempts to start P1 while P0 is TODO"
@@ -78,22 +80,22 @@ class PriorityGateAndPreemptionSpec extends Specification
 
         when: "coder claims P0, reports progress, and submits for review"
         Task claimedP0 = harness.taskWorkflowService.claimNextTask(
-                planId, "coder-1", AgentRole.CODER, "claude-sonnet-4" ).orElseThrow()
+                blueprintId, "coder-1", AgentRole.CODER, "claude-sonnet-4" ).orElseThrow()
         harness.taskWorkflowService.reportProgress( claimedP0.id(), "coder-1", "claude-sonnet-4", 60, "Migration written" )
         Task inReviewP0 = harness.taskWorkflowService.submitForReview( claimedP0.id(), "coder-1", "claude-sonnet-4", "Ready" )
 
         then: "P1 is STILL locked while P0 is IN_REVIEW"
         inReviewP0.status() == TaskStatus.IN_REVIEW
-        harness.taskWorkflowService.claimNextTask( planId, "coder-1", AgentRole.CODER, "claude-sonnet-4" ).isEmpty()
+        harness.taskWorkflowService.claimNextTask( blueprintId, "coder-1", AgentRole.CODER, "claude-sonnet-4" ).isEmpty()
 
         when: "reviewer requests changes on P0"
-        harness.taskWorkflowService.claimNextTask( planId, "rev-1", AgentRole.REVIEWER, "gemini-2.5-pro" )
+        harness.taskWorkflowService.claimNextTask( blueprintId, "rev-1", AgentRole.REVIEWER, "gemini-2.5-pro" )
         Task rejected = harness.taskWorkflowService.requestChanges(
                 p0.id(), "rev-1", "gemini-2.5-pro", "Add index on task_event" )
 
         then: "P0 returns to TODO and P1 remains locked"
         rejected.status() == TaskStatus.TODO
-        harness.taskWorkflowService.claimNextTask( planId, "coder-1", AgentRole.CODER, "claude-sonnet-4" )
+        harness.taskWorkflowService.claimNextTask( blueprintId, "coder-1", AgentRole.CODER, "claude-sonnet-4" )
                 .orElseThrow().id() == p0.id()
 
         when: "coder resubmits P0 and reviewer approves it"
@@ -108,7 +110,7 @@ class PriorityGateAndPreemptionSpec extends Specification
         harness.events.published.any { it.type() == "tier.unlocked" }
 
         and: "coder can now claim P1"
-        harness.taskWorkflowService.claimNextTask( planId, "coder-1", AgentRole.CODER, "claude-sonnet-4" )
+        harness.taskWorkflowService.claimNextTask( blueprintId, "coder-1", AgentRole.CODER, "claude-sonnet-4" )
                 .orElseThrow().id() == p1.id()
     }
 
@@ -116,13 +118,13 @@ class PriorityGateAndPreemptionSpec extends Specification
     {
         given: "two P1 tasks (one running, one manually blocked) and one P1 task already in review"
         Task p1Running = harness.taskWorkflowService.createTask(
-                planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "P1 active work", "", Priority.ofRank( 1 ) ).task()
         Task p1Manual = harness.taskWorkflowService.createTask(
-                planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "P1 waiting on external API", "", Priority.ofRank( 1 ) ).task()
         Task p1InReview = harness.taskWorkflowService.createTask(
-                planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "P1 ready for review", "", Priority.ofRank( 1 ) ).task()
 
         harness.taskWorkflowService.startTask( p1Running.id(), "coder-1", "claude-sonnet-4" )
@@ -132,7 +134,7 @@ class PriorityGateAndPreemptionSpec extends Specification
 
         when: "an urgent P0 task is inserted"
         TaskWorkflowService.CreateTaskResult urgentResult = harness.taskWorkflowService.createTask(
-                planId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "Urgent security fix", "", Priority.ofRank( 0 ) )
 
         then: "running P1 task moves to BLOCKED (PREEMPTED_BY_HIGHER_PRIORITY) while IN_REVIEW P1 stays preserved"
@@ -165,7 +167,7 @@ class PriorityGateAndPreemptionSpec extends Specification
         doneP0.autoUnblockedTasks()[ 0 ].blockedReason() == BlockedReason.NONE
 
         and: "manual blocked task was not touched"
-        Task manualReloaded = harness.planService.getPlanSnapshot( planId ).tiers()[ 1 ].tasks()
+        Task manualReloaded = harness.blueprintService.getBlueprintSnapshot( blueprintId ).tiers()[ 1 ].tasks()
                 .find { it.id() == p1Manual.id() }
         manualReloaded.status() == TaskStatus.BLOCKED
         manualReloaded.blockedReason() == BlockedReason.MANUAL

@@ -1,0 +1,127 @@
+package com.aidashboard.service
+
+import com.aidashboard.domain.AgentRole
+import com.aidashboard.domain.BlockedReason
+import com.aidashboard.domain.BlueprintId
+import com.aidashboard.domain.Priority
+import com.aidashboard.domain.Task
+import com.aidashboard.domain.TaskEvent
+import com.aidashboard.domain.TaskStatus
+import com.aidashboard.support.SqliteTestHarness
+import spock.lang.Specification
+import spock.lang.TempDir
+
+import java.nio.file.Path
+
+class HumanInterventionSpec extends Specification
+{
+    @TempDir
+    Path tempDir
+
+    SqliteTestHarness harness
+    BlueprintId blueprintId
+
+    def setup()
+    {
+        harness = new SqliteTestHarness( tempDir )
+        ProjectService.CreatedProject created = harness.projectService.createProject(
+                "Intervention Project",
+                "",
+                "claude-opus-4",
+                [ "claude-sonnet-4" ],
+                [ "gemini-2.5-pro" ],
+                "Blueprint",
+                "",
+                3,
+                true )
+        blueprintId = created.defaultBlueprint().id()
+    }
+
+    def "promoting a P2 task to P0 preempts running P1 work, and demoting it back unlocks P1 and auto-unblocks"()
+    {
+        given:
+        Task p1 = harness.taskWorkflowService.createTask(
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                "P1 work", "", Priority.ofRank( 1 ) ).task()
+        Task p2 = harness.taskWorkflowService.createTask(
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                "P2 work", "", Priority.ofRank( 2 ) ).task()
+        harness.taskWorkflowService.startTask( p1.id(), "coder-1", "claude-sonnet-4" )
+
+        when: "human promotes P2 to P0"
+        TaskWorkflowService.UpdateTaskResult promoted = harness.taskWorkflowService.updateTask(
+                p2.id(), "local-user", null, null, "Urgent P0 work", "Escalated", Priority.ofRank( 0 ) )
+
+        then:
+        promoted.task().priority() == Priority.ofRank( 0 )
+        promoted.preemptedTasks()*.id() == [ p1.id() ]
+        promoted.preemptedTasks()[ 0 ].status() == TaskStatus.BLOCKED
+        promoted.preemptedTasks()[ 0 ].blockedReason() == BlockedReason.PREEMPTED_BY_HIGHER_PRIORITY
+
+        when: "human demotes that task back to P2"
+        TaskWorkflowService.UpdateTaskResult demoted = harness.taskWorkflowService.updateTask(
+                p2.id(), "local-user", null, null, null, null, Priority.ofRank( 2 ) )
+
+        then: "P1 unlocks and preempted P1 task returns to TODO"
+        demoted.unlockedPriorityTier() == "P1"
+        demoted.autoUnblockedTasks()*.id() == [ p1.id() ]
+        demoted.autoUnblockedTasks()[ 0 ].status() == TaskStatus.TODO
+    }
+
+    def "human guidance comments, claim release, and human review override work cleanly"()
+    {
+        given:
+        Task p0 = harness.taskWorkflowService.createTask(
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                "Build parser", "", Priority.ofRank( 0 ) ).task()
+        Task p1 = harness.taskWorkflowService.createTask(
+                blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
+                "Build formatter", "", Priority.ofRank( 1 ) ).task()
+
+        when: "human posts guidance comment"
+        Task commented = harness.taskWorkflowService.addHumanComment( p0.id(), "local-user", "Use strict UTF-8 decoding" )
+        List<TaskEvent> events = harness.taskWorkflowService.getTaskEvents( p0.id() )
+
+        then:
+        commented.latestNote() == "Use strict UTF-8 decoding"
+        events.any { it.eventType() == "HUMAN_GUIDANCE" && it.message() == "Use strict UTF-8 decoding" }
+
+        when: "coder claims and progresses, then human releases the crashed claim"
+        harness.taskWorkflowService.startTask( p0.id(), "coder-1", "claude-sonnet-4" )
+        harness.taskWorkflowService.reportProgress( p0.id(), "coder-1", "claude-sonnet-4", 40, "Tokenizer done" )
+        Task releasedCoder = harness.taskWorkflowService.releaseClaim( p0.id(), "local-user", "Coder crashed" )
+
+        then: "task returns to TODO without losing progress percentage"
+        releasedCoder.status() == TaskStatus.TODO
+        releasedCoder.coderAgent() == null
+        releasedCoder.progressPercent() == 40
+
+        when: "another coder finishes and submits for review, reviewer claims, human releases reviewer claim, then human requests changes"
+        harness.taskWorkflowService.startTask( p0.id(), "coder-2", "claude-sonnet-4" )
+        harness.taskWorkflowService.submitForReview( p0.id(), "coder-2", "claude-sonnet-4", "Done" )
+        harness.taskWorkflowService.claimNextTask( blueprintId, "rev-1", AgentRole.REVIEWER, "gemini-2.5-pro" )
+        Task releasedRev = harness.taskWorkflowService.releaseClaim( p0.id(), "local-user", "Reviewer timed out" )
+
+        then:
+        releasedRev.status() == TaskStatus.IN_REVIEW
+        releasedRev.reviewerAgent() == null
+
+        when: "human requests changes, coder resubmits, and human approves as reviewer"
+        Task changes = harness.taskWorkflowService.requestChangesAsHuman( p0.id(), "local-user", "Handle empty input" )
+
+        then:
+        changes.status() == TaskStatus.TODO
+
+        when:
+        harness.taskWorkflowService.startTask( p0.id(), "coder-2", "claude-sonnet-4" )
+        harness.taskWorkflowService.submitForReview( p0.id(), "coder-2", "claude-sonnet-4", "Empty input handled" )
+        TaskWorkflowService.TerminalTransitionResult approved = harness.taskWorkflowService.approveTaskAsHuman(
+                p0.id(), "local-user", "Verified locally" )
+
+        then:
+        approved.task().status() == TaskStatus.DONE
+        approved.unlockedPriorityTier() == "P1"
+        harness.taskWorkflowService.claimNextTask( blueprintId, "coder-2", AgentRole.CODER, "claude-sonnet-4" )
+                .orElseThrow().id() == p1.id()
+    }
+}

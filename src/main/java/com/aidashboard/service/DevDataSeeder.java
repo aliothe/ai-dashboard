@@ -1,7 +1,9 @@
 package com.aidashboard.service;
 
 import com.aidashboard.domain.AgentRole;
+import com.aidashboard.domain.BlueprintId;
 import com.aidashboard.domain.Task;
+import com.aidashboard.domain.TaskEvidence;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -14,7 +16,7 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Seeds a sample project, overview plan, and prioritized tasks when {@code dashboard.dev-seed.enabled=true} and the
+ * Seeds a sample project, blueprint, and prioritized tasks when {@code dashboard.dev-seed.enabled=true} and the
  * local database has no projects yet.
  *
  * <p>Thread safety: Invoked once during Quarkus startup after Flyway migrations complete.</p>
@@ -58,11 +60,12 @@ public class DevDataSeeder
                 List.of( "gemini-2.5-pro", "gpt-5" ),
                 "Phase 1: Core Control Plane",
                 "Establish database migrations, enforce strict priority gates, and wire MCP tools before building UI polish.",
-                3 );
-        final String planId = created.defaultPlan().id();
+                3,
+                true );
+        final BlueprintId blueprintId = created.defaultBlueprint().id();
 
         final Task p0a = workflowService.createTask(
-                planId,
+                blueprintId,
                 "orchestrator-main",
                 AgentRole.ORCHESTRATOR,
                 "claude-opus-4",
@@ -70,7 +73,7 @@ public class DevDataSeeder
                 "Run automated tests confirming lower tiers stay locked until P0 tasks are approved.",
                 com.aidashboard.domain.Priority.ofRank( 0 ) ).task();
         final Task p0b = workflowService.createTask(
-                planId,
+                blueprintId,
                 "orchestrator-main",
                 AgentRole.ORCHESTRATOR,
                 "claude-opus-4",
@@ -78,7 +81,7 @@ public class DevDataSeeder
                 "Verify role authorization rejects unauthorized models.",
                 com.aidashboard.domain.Priority.ofRank( 0 ) ).task();
         workflowService.createTask(
-                planId,
+                blueprintId,
                 "orchestrator-main",
                 AgentRole.ORCHESTRATOR,
                 "claude-opus-4",
@@ -86,7 +89,7 @@ public class DevDataSeeder
                 "Locked until all P0 tasks are coded and approved by a configured Reviewer.",
                 com.aidashboard.domain.Priority.ofRank( 1 ) );
         workflowService.createTask(
-                planId,
+                blueprintId,
                 "orchestrator-main",
                 AgentRole.ORCHESTRATOR,
                 "claude-opus-4",
@@ -95,8 +98,20 @@ public class DevDataSeeder
                 com.aidashboard.domain.Priority.ofRank( 2 ) );
 
         workflowService.startTask( p0a.id(), "coder-alpha", "claude-sonnet-4" );
-        workflowService.reportProgress( p0a.id(), "coder-alpha", "claude-sonnet-4", 100, "All 23 Spock specs passing" );
-        workflowService.submitForReview( p0a.id(), "coder-alpha", "claude-sonnet-4", "Ready for Gemini 2.5 Pro review" );
+        workflowService.reportProgress( p0a.id(), "coder-alpha", "claude-sonnet-4", 100, "All Spock specs passing" );
+        workflowService.submitForReview(
+                p0a.id(),
+                "coder-alpha",
+                "claude-sonnet-4",
+                "Ready for Gemini 2.5 Pro review",
+                new TaskEvidence(
+                        "feat/priority-gate",
+                        List.of(
+                                "src/main/resources/db/migration/V1__initial_schema.sql",
+                                "src/main/java/com/aidashboard/core/PriorityGatePolicy.java" ),
+                        "./gradlew clean build",
+                        "28 passed, 0 failed",
+                        "Added SQLite WAL schema and functional-core priority gate invariants." ) );
 
         workflowService.startTask( p0b.id(), "coder-beta", "qwen2.5-coder-32b" );
         workflowService.reportProgress( p0b.id(), "coder-beta", "qwen2.5-coder-32b", 65, "Implementing approve_task and request_changes tools" );

@@ -2,6 +2,7 @@ package com.aidashboard.mcp;
 
 import com.aidashboard.domain.DomainValidationException;
 import com.aidashboard.domain.InvalidTaskTransitionException;
+import com.aidashboard.domain.BlueprintNotActiveException;
 import com.aidashboard.domain.PriorityGateBlockedException;
 import com.aidashboard.domain.ResourceNotFoundException;
 import com.aidashboard.domain.UnauthorizedModelRoleException;
@@ -28,6 +29,7 @@ final class McpToolExecutor
             return action.get();
         }
         catch( final PriorityGateBlockedException
+                | BlueprintNotActiveException
                 | UnauthorizedModelRoleException
                 | DomainValidationException
                 | ResourceNotFoundException

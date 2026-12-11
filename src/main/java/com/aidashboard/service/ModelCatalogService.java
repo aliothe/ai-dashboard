@@ -131,4 +131,155 @@ public final class ModelCatalogService
                 now ) );
         return updated;
     }
+
+    /**
+     * Input model item submitted by an external agent harness when syncing its available models.
+     *
+     * @param id unique model identifier
+     * @param displayName optional human-readable display name (defaults to {@code id})
+     * @param provider optional provider name (defaults to the syncing harness name)
+     */
+    public record ModelSyncItem( String id, String displayName, String provider )
+    {
+    }
+
+    /**
+     * Summary returned after syncing models from an external harness.
+     *
+     * @param harnessName name of the harness that synced models
+     * @param insertedCount number of newly registered models
+     * @param updatedCount number of existing models updated or re-enabled
+     * @param disabledCount number of stale harness models disabled
+     * @param enabledModels full list of currently enabled models after sync
+     */
+    public record ModelSyncResult(
+            String harnessName,
+            int insertedCount,
+            int updatedCount,
+            int disabledCount,
+            List<ModelDefinition> enabledModels )
+    {
+        public ModelSyncResult
+        {
+            Objects.requireNonNull( harnessName, "harnessName must not be null" );
+            enabledModels = List.copyOf( Objects.requireNonNull( enabledModels, "enabledModels must not be null" ) );
+        }
+    }
+
+    /**
+     * Upserts the list of models currently available in an external harness (for example, Antigravity) into the local
+     * model catalog and broadcasts a live SSE update so browser selectors refresh immediately.
+     *
+     * @param harnessName non-blank harness or source name (for example, {@code "Antigravity"})
+     * @param models non-empty list of available models reported by the harness
+     * @param disableMissingFromHarness when {@code true}, disables catalog models whose provider matches
+     *        {@code harnessName} that are absent from {@code models}
+     * @return {@link ModelSyncResult} summarizing the upsert counts and active catalog
+     */
+    public ModelSyncResult syncAvailableModels(
+            final String harnessName,
+            final List<ModelSyncItem> models,
+            final boolean disableMissingFromHarness )
+    {
+        return syncAvailableModels( harnessName, models, disableMissingFromHarness, false );
+    }
+
+    /**
+     * Upserts the list of models currently available in an external harness (for example, Antigravity) into the local
+     * model catalog and broadcasts a live SSE update so browser selectors refresh immediately.
+     *
+     * @param harnessName non-blank harness or source name (for example, {@code "Antigravity"})
+     * @param models non-empty list of available models reported by the harness
+     * @param disableMissingFromHarness when {@code true}, disables catalog models whose provider matches
+     *        {@code harnessName} that are absent from {@code models}
+     * @param replaceCatalog when {@code true}, disables all other enabled catalog models (including default
+     *        placeholders) not present in {@code models}
+     * @return {@link ModelSyncResult} summarizing the upsert counts and active catalog
+     */
+    public ModelSyncResult syncAvailableModels(
+            final String harnessName,
+            final List<ModelSyncItem> models,
+            final boolean disableMissingFromHarness,
+            final boolean replaceCatalog )
+    {
+        if( harnessName == null || harnessName.isBlank() )
+        {
+            throw new DomainValidationException( "harnessName must not be blank" );
+        }
+        if( models == null || models.isEmpty() )
+        {
+            throw new DomainValidationException( "models list must not be empty" );
+        }
+        final String cleanHarness = harnessName.trim();
+        final Instant now = clock.instant();
+
+        final ModelSyncResult result = transactionBoundary.inTransaction( () ->
+        {
+            int inserted = 0;
+            int updated = 0;
+            int disabled = 0;
+            final java.util.Set<String> syncedIds = new java.util.HashSet<>();
+
+            for( final ModelSyncItem item : models )
+            {
+                if( item == null || item.id() == null || item.id().isBlank() )
+                {
+                    throw new DomainValidationException( "Every synced model must include a non-blank id" );
+                }
+                final String modelId = item.id().trim();
+                final String displayName = ( item.displayName() == null || item.displayName().isBlank() )
+                        ? modelId
+                        : item.displayName().trim();
+                final String provider = ( item.provider() == null || item.provider().isBlank() )
+                        ? cleanHarness
+                        : item.provider().trim();
+                syncedIds.add( modelId );
+
+                final java.util.Optional<ModelDefinition> existing = modelCatalogStore.findById( modelId );
+                if( existing.isEmpty() )
+                {
+                    modelCatalogStore.insert( new ModelDefinition( modelId, displayName, provider, true, now ) );
+                    inserted++;
+                }
+                else
+                {
+                    final ModelDefinition prev = existing.get();
+                    if( !prev.enabled() || !prev.displayName().equals( displayName ) || !prev.provider().equals( provider ) )
+                    {
+                        modelCatalogStore.update( new ModelDefinition( modelId, displayName, provider, true, prev.createdAt() ) );
+                        updated++;
+                    }
+                }
+            }
+
+            if( replaceCatalog || disableMissingFromHarness )
+            {
+                for( final ModelDefinition existing : modelCatalogStore.findAll( true ) )
+                {
+                    final boolean matchesScope = replaceCatalog
+                            || existing.provider().equalsIgnoreCase( cleanHarness );
+                    if( existing.enabled() && matchesScope && !syncedIds.contains( existing.id() ) )
+                    {
+                        modelCatalogStore.update( new ModelDefinition(
+                                existing.id(), existing.displayName(), existing.provider(), false, existing.createdAt() ) );
+                        disabled++;
+                    }
+                }
+            }
+
+            final List<ModelDefinition> enabledModels = modelCatalogStore.findAll( false );
+            return new ModelSyncResult( cleanHarness, inserted, updated, disabled, enabledModels );
+        } );
+
+        eventPublisher.publish( DashboardEvent.of(
+                "model.updated",
+                null,
+                null,
+                null,
+                "Synced " + models.size() + " models from " + cleanHarness
+                        + " (+" + result.insertedCount() + " new, " + result.updatedCount() + " updated"
+                        + ( result.disabledCount() > 0 ? ", " + result.disabledCount() + " disabled" : "" ) + ")",
+                now ) );
+        return result;
+    }
 }

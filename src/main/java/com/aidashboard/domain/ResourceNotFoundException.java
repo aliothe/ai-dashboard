@@ -16,7 +16,7 @@ public final class ResourceNotFoundException extends RuntimeException
      * @param id identifier that was not found
      * @return a new {@link ResourceNotFoundException}
      */
-    public static ResourceNotFoundException of( final String resourceType, final String id )
+    public static ResourceNotFoundException of( final String resourceType, final Object id )
     {
         return new ResourceNotFoundException( resourceType + " not found: " + id );
     }

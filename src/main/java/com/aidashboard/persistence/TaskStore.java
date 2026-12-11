@@ -1,7 +1,10 @@
 package com.aidashboard.persistence;
 
+import com.aidashboard.domain.BlueprintId;
+import com.aidashboard.domain.ProjectId;
 import com.aidashboard.domain.Task;
 import com.aidashboard.domain.TaskEvent;
+import com.aidashboard.domain.TaskId;
 
 import java.util.List;
 import java.util.Optional;
@@ -12,20 +15,20 @@ import java.util.Optional;
 public interface TaskStore
 {
     /**
-     * Lists all tasks belonging to {@code planId} ordered by priority rank ascending then creation time ascending.
+     * Lists all tasks belonging to {@code blueprintId} ordered by priority rank ascending then creation time ascending.
      *
-     * @param planId overview plan identifier; must not be {@code null}
+     * @param blueprintId blueprint identifier; must not be {@code null}
      * @return unmodifiable list of {@link Task}
      */
-    List<Task> findByPlanId( String planId );
+    List<Task> findByBlueprintId( BlueprintId blueprintId );
 
     /**
-     * Lists all tasks across every plan belonging to {@code projectId}.
+     * Lists all tasks across every blueprint belonging to {@code projectId}.
      *
      * @param projectId project identifier; must not be {@code null}
      * @return unmodifiable list of {@link Task}
      */
-    List<Task> findByProjectId( String projectId );
+    List<Task> findByProjectId( ProjectId projectId );
 
     /**
      * Finds a task by its identifier.
@@ -33,7 +36,7 @@ public interface TaskStore
      * @param taskId task identifier; must not be {@code null}
      * @return matching task if present
      */
-    Optional<Task> findById( String taskId );
+    Optional<Task> findById( TaskId taskId );
 
     /**
      * Inserts a new task.
@@ -64,7 +67,23 @@ public interface TaskStore
      * @param taskId task identifier; must not be {@code null}
      * @return unmodifiable list of {@link TaskEvent}
      */
-    List<TaskEvent> findEventsByTaskId( String taskId );
+    List<TaskEvent> findEventsByTaskId( TaskId taskId );
+
+    /**
+     * Lists all task events across every task belonging to {@code blueprintId} ordered chronologically ascending.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @return unmodifiable list of {@link TaskEvent}
+     */
+    List<TaskEvent> findEventsByBlueprintId( BlueprintId blueprintId );
+
+    /**
+     * Lists all task events across every blueprint belonging to {@code projectId} ordered chronologically ascending.
+     *
+     * @param projectId project identifier; must not be {@code null}
+     * @return unmodifiable list of {@link TaskEvent}
+     */
+    List<TaskEvent> findEventsByProjectId( ProjectId projectId );
 
     /**
      * Returns the most recent task events across the dashboard ordered newest first.

@@ -38,24 +38,24 @@ public final class TeamConfigPolicy
      */
     public static TeamConfig resolveEffective(
             final List<TeamAssignment> projectAssignments,
-            final List<TeamAssignment> planOverrides )
+            final List<TeamAssignment> blueprintOverrides )
     {
         Objects.requireNonNull( projectAssignments, "projectAssignments must not be null" );
-        Objects.requireNonNull( planOverrides, "planOverrides must not be null" );
+        Objects.requireNonNull( blueprintOverrides, "blueprintOverrides must not be null" );
 
-        final List<String> planOrchestrators = modelsForRole( planOverrides, AgentRole.ORCHESTRATOR );
-        final List<String> planCoders = modelsForRole( planOverrides, AgentRole.CODER );
-        final List<String> planReviewers = modelsForRole( planOverrides, AgentRole.REVIEWER );
+        final List<String> blueprintOrchestrators = modelsForRole( blueprintOverrides, AgentRole.ORCHESTRATOR );
+        final List<String> blueprintCoders = modelsForRole( blueprintOverrides, AgentRole.CODER );
+        final List<String> blueprintReviewers = modelsForRole( blueprintOverrides, AgentRole.REVIEWER );
 
-        final List<String> effectiveOrchestrators = planOrchestrators.isEmpty()
+        final List<String> effectiveOrchestrators = blueprintOrchestrators.isEmpty()
                 ? modelsForRole( projectAssignments, AgentRole.ORCHESTRATOR )
-                : planOrchestrators;
-        final List<String> effectiveCoders = planCoders.isEmpty()
+                : blueprintOrchestrators;
+        final List<String> effectiveCoders = blueprintCoders.isEmpty()
                 ? modelsForRole( projectAssignments, AgentRole.CODER )
-                : planCoders;
-        final List<String> effectiveReviewers = planReviewers.isEmpty()
+                : blueprintCoders;
+        final List<String> effectiveReviewers = blueprintReviewers.isEmpty()
                 ? modelsForRole( projectAssignments, AgentRole.REVIEWER )
-                : planReviewers;
+                : blueprintReviewers;
 
         if( effectiveOrchestrators.size() != 1 )
         {
@@ -64,9 +64,9 @@ public final class TeamConfigPolicy
                             + effectiveOrchestrators.size() );
         }
 
-        final boolean overrideApplied = !planOrchestrators.isEmpty()
-                || !planCoders.isEmpty()
-                || !planReviewers.isEmpty();
+        final boolean overrideApplied = !blueprintOrchestrators.isEmpty()
+                || !blueprintCoders.isEmpty()
+                || !blueprintReviewers.isEmpty();
 
         return new TeamConfig(
                 effectiveOrchestrators.getFirst(),

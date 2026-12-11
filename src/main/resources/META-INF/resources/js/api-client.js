@@ -50,39 +50,84 @@ export const api = {
       body: JSON.stringify(body)
     });
   },
-  listPlans(projectId) {
-    return request(`/ui/api/projects/${encodeURIComponent(projectId)}/plans`);
+  getProjectTelemetry(projectId) {
+    return request(`/ui/api/projects/${encodeURIComponent(projectId)}/telemetry`);
   },
-  createPlan(projectId, body) {
-    return request(`/ui/api/projects/${encodeURIComponent(projectId)}/plans`, {
+  listBlueprints(projectId) {
+    return request(`/ui/api/projects/${encodeURIComponent(projectId)}/blueprints`);
+  },
+  createBlueprint(projectId, body) {
+    return request(`/ui/api/projects/${encodeURIComponent(projectId)}/blueprints`, {
       method: 'POST',
       body: JSON.stringify(body)
     });
   },
-  getPlanSnapshot(planId) {
-    return request(`/ui/api/plans/${encodeURIComponent(planId)}`);
+  getBlueprintSnapshot(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}`);
   },
-  updatePlan(planId, body) {
-    return request(`/ui/api/plans/${encodeURIComponent(planId)}`, {
+  updateBlueprint(blueprintId, body) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}`, {
       method: 'PATCH',
       body: JSON.stringify(body)
     });
   },
-  setPlanTeamOverride(planId, body) {
-    return request(`/ui/api/plans/${encodeURIComponent(planId)}/team-override`, {
+  approveBlueprint(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/approve`, { method: 'POST' });
+  },
+  pauseBlueprint(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/pause`, { method: 'POST' });
+  },
+  resumeBlueprint(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/resume`, { method: 'POST' });
+  },
+  archiveBlueprint(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/archive`, { method: 'POST' });
+  },
+  setBlueprintTeamOverride(blueprintId, body) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/team-override`, {
       method: 'PUT',
       body: JSON.stringify(body)
     });
   },
-  clearPlanTeamOverride(planId) {
-    return request(`/ui/api/plans/${encodeURIComponent(planId)}/team-override`, {
+  clearBlueprintTeamOverride(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/team-override`, {
       method: 'DELETE'
     });
   },
-  createTask(planId, body) {
-    return request(`/ui/api/plans/${encodeURIComponent(planId)}/tasks`, {
+  createTask(blueprintId, body) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/tasks`, {
       method: 'POST',
       body: JSON.stringify(body)
+    });
+  },
+  updateTask(taskId, body) {
+    return request(`/ui/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body)
+    });
+  },
+  addTaskComment(taskId, note) {
+    return request(`/ui/api/tasks/${encodeURIComponent(taskId)}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ note })
+    });
+  },
+  releaseTaskClaim(taskId, note = '') {
+    return request(`/ui/api/tasks/${encodeURIComponent(taskId)}/release`, {
+      method: 'POST',
+      body: JSON.stringify({ note })
+    });
+  },
+  approveTaskAsHuman(taskId, note = '') {
+    return request(`/ui/api/tasks/${encodeURIComponent(taskId)}/human-approve`, {
+      method: 'POST',
+      body: JSON.stringify({ note })
+    });
+  },
+  requestChangesAsHuman(taskId, note) {
+    return request(`/ui/api/tasks/${encodeURIComponent(taskId)}/human-request-changes`, {
+      method: 'POST',
+      body: JSON.stringify({ note })
     });
   },
   performTaskAction(taskId, action, note = '') {

@@ -2,15 +2,17 @@ package com.aidashboard.service;
 
 import com.aidashboard.core.TeamConfigPolicy;
 import com.aidashboard.domain.AgentRole;
+import com.aidashboard.domain.Blueprint;
+import com.aidashboard.domain.BlueprintId;
 import com.aidashboard.domain.DashboardEvent;
 import com.aidashboard.domain.ModelDefinition;
-import com.aidashboard.domain.OverviewPlan;
+import com.aidashboard.domain.ProjectId;
 import com.aidashboard.domain.ResourceNotFoundException;
 import com.aidashboard.domain.TeamAssignment;
 import com.aidashboard.domain.TeamConfig;
 import com.aidashboard.domain.TeamScopeType;
+import com.aidashboard.persistence.BlueprintStore;
 import com.aidashboard.persistence.ModelCatalogStore;
-import com.aidashboard.persistence.PlanStore;
 import com.aidashboard.persistence.ProjectStore;
 import com.aidashboard.persistence.TeamAssignmentStore;
 import com.aidashboard.persistence.TransactionBoundary;
@@ -25,7 +27,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Manages project-level team configurations and optional per-plan model overrides.
+ * Manages project-level team configurations and optional per-blueprint model overrides.
  *
  * <p>Thread safety: Stateless and thread-safe when collaborators are thread-safe.</p>
  */
@@ -33,7 +35,7 @@ import java.util.UUID;
 public final class TeamConfigService
 {
     private final ProjectStore projectStore;
-    private final PlanStore planStore;
+    private final BlueprintStore blueprintStore;
     private final ModelCatalogStore modelCatalogStore;
     private final TeamAssignmentStore teamAssignmentStore;
     private final TransactionBoundary transactionBoundary;
@@ -44,7 +46,7 @@ public final class TeamConfigService
      * Creates a new {@link TeamConfigService}.
      *
      * @param projectStore project persistence store; must not be {@code null}
-     * @param planStore plan persistence store; must not be {@code null}
+     * @param blueprintStore blueprint persistence store; must not be {@code null}
      * @param modelCatalogStore model catalog store; must not be {@code null}
      * @param teamAssignmentStore team assignment store; must not be {@code null}
      * @param transactionBoundary transaction boundary; must not be {@code null}
@@ -54,7 +56,7 @@ public final class TeamConfigService
     @Inject
     public TeamConfigService(
             final ProjectStore projectStore,
-            final PlanStore planStore,
+            final BlueprintStore blueprintStore,
             final ModelCatalogStore modelCatalogStore,
             final TeamAssignmentStore teamAssignmentStore,
             final TransactionBoundary transactionBoundary,
@@ -62,7 +64,7 @@ public final class TeamConfigService
             final Clock clock )
     {
         this.projectStore = Objects.requireNonNull( projectStore, "projectStore must not be null" );
-        this.planStore = Objects.requireNonNull( planStore, "planStore must not be null" );
+        this.blueprintStore = Objects.requireNonNull( blueprintStore, "blueprintStore must not be null" );
         this.modelCatalogStore = Objects.requireNonNull( modelCatalogStore, "modelCatalogStore must not be null" );
         this.teamAssignmentStore = Objects.requireNonNull( teamAssignmentStore, "teamAssignmentStore must not be null" );
         this.transactionBoundary = Objects.requireNonNull( transactionBoundary, "transactionBoundary must not be null" );
@@ -77,28 +79,29 @@ public final class TeamConfigService
      * @return immutable {@link TeamConfig}
      * @throws ResourceNotFoundException if the project does not exist
      */
-    public TeamConfig getProjectTeam( final String projectId )
+    public TeamConfig getProjectTeam( final ProjectId projectId )
     {
         Objects.requireNonNull( projectId, "projectId must not be null" );
         projectStore.findById( projectId )
                 .orElseThrow( () -> ResourceNotFoundException.of( "Project", projectId ) );
-        final List<TeamAssignment> projectAssignments = teamAssignmentStore.findByScope( TeamScopeType.PROJECT, projectId );
+        final List<TeamAssignment> projectAssignments = teamAssignmentStore.findByScope(
+                TeamScopeType.PROJECT, projectId.value() );
         return TeamConfigPolicy.resolveEffective( projectAssignments, List.of() );
     }
 
     /**
-     * Resolves the effective team configuration for an overview plan, applying any plan-level overrides.
+     * Resolves the effective team configuration for a blueprint, applying any blueprint-level overrides.
      *
-     * @param planId overview plan identifier; must not be {@code null}
+     * @param blueprintId blueprint identifier; must not be {@code null}
      * @return immutable effective {@link TeamConfig}
-     * @throws ResourceNotFoundException if the plan does not exist
+     * @throws ResourceNotFoundException if the blueprint does not exist
      */
-    public TeamConfig getEffectivePlanTeam( final String planId )
+    public TeamConfig getEffectiveBlueprintTeam( final BlueprintId blueprintId )
     {
-        Objects.requireNonNull( planId, "planId must not be null" );
-        final OverviewPlan plan = planStore.findById( planId )
-                .orElseThrow( () -> ResourceNotFoundException.of( "Plan", planId ) );
-        return resolveForPlan( plan );
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        final Blueprint blueprint = blueprintStore.findById( blueprintId )
+                .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
+        return resolveForBlueprint( blueprint );
     }
 
     /**
@@ -111,7 +114,7 @@ public final class TeamConfigService
      * @return the persisted {@link TeamConfig}
      */
     public TeamConfig setProjectTeam(
-            final String projectId,
+            final ProjectId projectId,
             final String orchestratorModelId,
             final List<String> coderModelIds,
             final List<String> reviewerModelIds )
@@ -127,8 +130,8 @@ public final class TeamConfigService
             TeamConfigPolicy.validateAgainstCatalog( desired, catalog );
             teamAssignmentStore.replaceForScope(
                     TeamScopeType.PROJECT,
-                    projectId,
-                    toAssignments( TeamScopeType.PROJECT, projectId, desired, now ) );
+                    projectId.value(),
+                    toAssignments( TeamScopeType.PROJECT, projectId.value(), desired, now ) );
             return desired;
         } );
         eventPublisher.publish( DashboardEvent.of(
@@ -142,84 +145,85 @@ public final class TeamConfigService
     }
 
     /**
-     * Sets optional per-plan overrides for one or more roles; any {@code null} or empty role inherits project defaults.
+     * Sets optional per-blueprint overrides for one or more roles; any {@code null} or empty role inherits project
+     * defaults.
      *
-     * @param planId overview plan identifier; must not be {@code null}
+     * @param blueprintId blueprint identifier; must not be {@code null}
      * @param orchestratorOverride optional orchestrator model override
      * @param coderOverrides optional coder model overrides
      * @param reviewerOverrides optional reviewer model overrides
-     * @return the resolved effective {@link TeamConfig} for the plan
+     * @return the resolved effective {@link TeamConfig} for the blueprint
      */
-    public TeamConfig setPlanTeamOverride(
-            final String planId,
+    public TeamConfig setBlueprintTeamOverride(
+            final BlueprintId blueprintId,
             final String orchestratorOverride,
             final List<String> coderOverrides,
             final List<String> reviewerOverrides )
     {
-        Objects.requireNonNull( planId, "planId must not be null" );
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
         final Instant now = clock.instant();
-        final record UpdateResult( String projectId, TeamConfig effectiveTeam )
+        final record UpdateResult( ProjectId projectId, TeamConfig effectiveTeam )
         {
         }
         final UpdateResult result = transactionBoundary.inTransaction( () ->
         {
-            final OverviewPlan plan = planStore.findById( planId )
-                    .orElseThrow( () -> ResourceNotFoundException.of( "Plan", planId ) );
+            final Blueprint blueprint = blueprintStore.findById( blueprintId )
+                    .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
             final List<TeamAssignment> overrides = buildOverrideAssignments(
-                    plan.id(), orchestratorOverride, coderOverrides, reviewerOverrides, now );
+                    blueprint.id(), orchestratorOverride, coderOverrides, reviewerOverrides, now );
             final List<TeamAssignment> projectAssignments = teamAssignmentStore.findByScope(
-                    TeamScopeType.PROJECT, plan.projectId() );
+                    TeamScopeType.PROJECT, blueprint.projectId().value() );
             final TeamConfig effective = TeamConfigPolicy.resolveEffective( projectAssignments, overrides );
             final List<ModelDefinition> catalog = modelCatalogStore.findAll( true );
             TeamConfigPolicy.validateAgainstCatalog( effective, catalog );
-            teamAssignmentStore.replaceForScope( TeamScopeType.PLAN, plan.id(), overrides );
-            return new UpdateResult( plan.projectId(), effective );
+            teamAssignmentStore.replaceForScope( TeamScopeType.BLUEPRINT, blueprint.id().value(), overrides );
+            return new UpdateResult( blueprint.projectId(), effective );
         } );
         eventPublisher.publish( DashboardEvent.of(
                 "team.updated",
                 result.projectId(),
-                planId,
+                blueprintId,
                 null,
-                "Updated plan team override (overrideApplied=" + result.effectiveTeam().planOverrideApplied() + ")",
+                "Updated blueprint team override (overrideApplied=" + result.effectiveTeam().blueprintOverrideApplied() + ")",
                 now ) );
         return result.effectiveTeam();
     }
 
     /**
-     * Clears any per-plan model overrides so the plan inherits all roles from its owning project.
+     * Clears any per-blueprint model overrides so the blueprint inherits all roles from its owning project.
      *
-     * @param planId overview plan identifier; must not be {@code null}
+     * @param blueprintId blueprint identifier; must not be {@code null}
      * @return the effective {@link TeamConfig} inherited from the project
      */
-    public TeamConfig clearPlanTeamOverride( final String planId )
+    public TeamConfig clearBlueprintTeamOverride( final BlueprintId blueprintId )
     {
-        return setPlanTeamOverride( planId, null, List.of(), List.of() );
+        return setBlueprintTeamOverride( blueprintId, null, List.of(), List.of() );
     }
 
     /**
-     * Resolves the effective team for a loaded plan without performing a redundant plan lookup.
+     * Resolves the effective team for a loaded blueprint without performing a redundant blueprint lookup.
      *
-     * @param plan loaded overview plan; must not be {@code null}
+     * @param blueprint loaded blueprint; must not be {@code null}
      * @return immutable effective {@link TeamConfig}
      */
-    TeamConfig resolveForPlan( final OverviewPlan plan )
+    TeamConfig resolveForBlueprint( final Blueprint blueprint )
     {
         final List<TeamAssignment> projectAssignments = teamAssignmentStore.findByScope(
-                TeamScopeType.PROJECT, plan.projectId() );
-        final List<TeamAssignment> planOverrides = teamAssignmentStore.findByScope(
-                TeamScopeType.PLAN, plan.id() );
-        return TeamConfigPolicy.resolveEffective( projectAssignments, planOverrides );
+                TeamScopeType.PROJECT, blueprint.projectId().value() );
+        final List<TeamAssignment> blueprintOverrides = teamAssignmentStore.findByScope(
+                TeamScopeType.BLUEPRINT, blueprint.id().value() );
+        return TeamConfigPolicy.resolveEffective( projectAssignments, blueprintOverrides );
     }
 
     static List<TeamAssignment> toAssignments(
             final TeamScopeType scopeType,
-            final String scopeId,
+            final UUID scopeId,
             final TeamConfig teamConfig,
             final Instant now )
     {
         final List<TeamAssignment> assignments = new ArrayList<>();
         assignments.add( new TeamAssignment(
-                UUID.randomUUID().toString(),
+                UUID.randomUUID(),
                 scopeType,
                 scopeId,
                 AgentRole.ORCHESTRATOR,
@@ -228,7 +232,7 @@ public final class TeamConfigService
         for( final String coderId : teamConfig.coderModelIds() )
         {
             assignments.add( new TeamAssignment(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     scopeType,
                     scopeId,
                     AgentRole.CODER,
@@ -238,7 +242,7 @@ public final class TeamConfigService
         for( final String reviewerId : teamConfig.reviewerModelIds() )
         {
             assignments.add( new TeamAssignment(
-                    UUID.randomUUID().toString(),
+                    UUID.randomUUID(),
                     scopeType,
                     scopeId,
                     AgentRole.REVIEWER,
@@ -249,7 +253,7 @@ public final class TeamConfigService
     }
 
     static List<TeamAssignment> buildOverrideAssignments(
-            final String planId,
+            final BlueprintId blueprintId,
             final String orchestratorOverride,
             final List<String> coderOverrides,
             final List<String> reviewerOverrides,
@@ -259,9 +263,9 @@ public final class TeamConfigService
         if( orchestratorOverride != null && !orchestratorOverride.isBlank() )
         {
             overrides.add( new TeamAssignment(
-                    UUID.randomUUID().toString(),
-                    TeamScopeType.PLAN,
-                    planId,
+                    UUID.randomUUID(),
+                    TeamScopeType.BLUEPRINT,
+                    blueprintId.value(),
                     AgentRole.ORCHESTRATOR,
                     orchestratorOverride.trim(),
                     now ) );
@@ -274,9 +278,9 @@ public final class TeamConfigService
                     .filter( s -> !s.isEmpty() )
                     .distinct()
                     .forEach( modelId -> overrides.add( new TeamAssignment(
-                            UUID.randomUUID().toString(),
-                            TeamScopeType.PLAN,
-                            planId,
+                            UUID.randomUUID(),
+                            TeamScopeType.BLUEPRINT,
+                            blueprintId.value(),
                             AgentRole.CODER,
                             modelId,
                             now ) ) );
@@ -289,9 +293,9 @@ public final class TeamConfigService
                     .filter( s -> !s.isEmpty() )
                     .distinct()
                     .forEach( modelId -> overrides.add( new TeamAssignment(
-                            UUID.randomUUID().toString(),
-                            TeamScopeType.PLAN,
-                            planId,
+                            UUID.randomUUID(),
+                            TeamScopeType.BLUEPRINT,
+                            blueprintId.value(),
                             AgentRole.REVIEWER,
                             modelId,
                             now ) ) );

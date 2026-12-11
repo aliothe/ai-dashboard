@@ -60,34 +60,61 @@ class McpAndUiIntegrationTest
             toolNames.add( tool.path( "name" ).asText() );
         }
         assertTrue( toolNames.containsAll( List.of(
-                "list_models", "list_projects", "create_project", "get_team_config",
-                "create_task", "claim_next_task", "submit_for_review", "approve_task", "request_changes" ) ) );
+                "list_models", "sync_available_models", "list_projects", "create_project", "get_team_config", "get_model_telemetry",
+                "list_blueprints", "create_blueprint", "get_blueprint",
+                "create_task", "update_task", "claim_next_task", "submit_for_review", "approve_task", "request_changes" ) ) );
 
-        // 2. Create project + default 3-level overview plan via MCP
+        // 1b. Harness syncs its available models over MCP and they immediately appear in UI catalog
+        final String syncedModelId = "agy-pro-" + java.util.UUID.randomUUID();
+        final JsonNode syncResult = callToolJson( sessionId, "2b", "sync_available_models", Map.of(
+                "harnessName", "Antigravity",
+                "models", List.of(
+                        Map.of( "id", syncedModelId, "displayName", "Antigravity Pro Test", "provider", "Antigravity" ) ) ) );
+        assertEquals( 1, syncResult.path( "insertedCount" ).asInt() );
+        final String uiModelsJson = RestAssured.given()
+                .get( "/ui/api/models" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString();
+        assertTrue( uiModelsJson.contains( syncedModelId ) );
+
+        // 1c. Malformed non-UUID IDs are rejected cleanly at both MCP and UI boundaries
+        final JsonNode invalidUuidMcp = callMcp( sessionId, "2c", "tools/call", Map.of(
+                "name", "get_blueprint",
+                "arguments", Map.of( "blueprintId", "not-a-valid-uuid" ) ) );
+        assertTrue( invalidUuidMcp.path( "result" ).path( "isError" ).asBoolean() );
+        RestAssured.given()
+                .get( "/ui/api/blueprints/not-a-valid-uuid" )
+                .then()
+                .statusCode( 400 );
+
+        // 2. Create project + default 3-level blueprint via MCP
         final JsonNode createdProject = callToolJson( sessionId, "3", "create_project", Map.of(
                 "name", "MCP Integration Project",
                 "description", "End-to-end MCP verification",
                 "orchestratorModelId", "claude-opus-4",
                 "coderModelIds", List.of( "claude-sonnet-4" ),
                 "reviewerModelIds", List.of( "gemini-2.5-pro" ) ) );
-        final String planId = createdProject.path( "defaultPlan" ).path( "id" ).asText();
-        assertEquals( 3, createdProject.path( "defaultPlan" ).path( "priorityLevels" ).asInt() );
+        final String blueprintId = createdProject.path( "defaultBlueprint" ).path( "id" ).asText();
+        assertEquals( 3, createdProject.path( "defaultBlueprint" ).path( "priorityLevels" ).asInt() );
+        assertEquals( "DRAFT", createdProject.path( "defaultBlueprint" ).path( "status" ).asText() );
 
         // 3. Verify get_team_config returns configured Orchestrator, Coders, Reviewers
-        final JsonNode teamConfig = callToolJson( sessionId, "4", "get_team_config", Map.of( "planId", planId ) );
+        final JsonNode teamConfig = callToolJson( sessionId, "4", "get_team_config", Map.of( "blueprintId", blueprintId ) );
         assertEquals( "claude-opus-4", teamConfig.path( "orchestratorModelId" ).asText() );
         assertEquals( "claude-sonnet-4", teamConfig.path( "coderModelIds" ).get( 0 ).asText() );
         assertEquals( "gemini-2.5-pro", teamConfig.path( "reviewerModelIds" ).get( 0 ).asText() );
 
         // 4. Create one P0 task and one P1 task
         final JsonNode p0Task = callToolJson( sessionId, "5", "create_task", Map.of(
-                "planId", planId,
+                "blueprintId", blueprintId,
                 "agentId", "orch-1",
                 "modelId", "claude-opus-4",
                 "title", "P0 Core Task",
                 "priority", "P0" ) ).path( "task" );
         final JsonNode p1Task = callToolJson( sessionId, "6", "create_task", Map.of(
-                "planId", planId,
+                "blueprintId", blueprintId,
                 "agentId", "orch-1",
                 "modelId", "claude-opus-4",
                 "title", "P1 Follow-up Task",
@@ -95,11 +122,26 @@ class McpAndUiIntegrationTest
         final String p0Id = p0Task.path( "id" ).asText();
         final String p1Id = p1Task.path( "id" ).asText();
 
+        // 4b. Coder cannot claim while blueprint is still DRAFT; human approves blueprint via UI API
+        final JsonNode draftClaim = callMcp( sessionId, "6b", "tools/call", Map.of(
+                "name", "claim_next_task",
+                "arguments", Map.of(
+                        "blueprintId", blueprintId,
+                        "agentId", "coder-1",
+                        "role", "CODER",
+                        "modelId", "claude-sonnet-4" ) ) );
+        assertTrue( draftClaim.path( "result" ).path( "isError" ).asBoolean() );
+
+        RestAssured.given()
+                .post( "/ui/api/blueprints/" + blueprintId + "/approve" )
+                .then()
+                .statusCode( 200 );
+
         // 5. Unauthorized model attempting to claim as CODER returns MCP isError=true
         final JsonNode unauthorizedClaim = callMcp( sessionId, "7", "tools/call", Map.of(
                 "name", "claim_next_task",
                 "arguments", Map.of(
-                        "planId", planId,
+                        "blueprintId", blueprintId,
                         "agentId", "bad-coder",
                         "role", "CODER",
                         "modelId", "gpt-5" ) ) );
@@ -116,7 +158,7 @@ class McpAndUiIntegrationTest
 
         // 7. Authorized coder claims P0, reports progress, and submits for review
         final JsonNode claimed = callToolJson( sessionId, "9", "claim_next_task", Map.of(
-                "planId", planId,
+                "blueprintId", blueprintId,
                 "agentId", "coder-1",
                 "role", "CODER",
                 "modelId", "claude-sonnet-4" ) );
@@ -133,11 +175,15 @@ class McpAndUiIntegrationTest
                 "taskId", p0Id,
                 "agentId", "coder-1",
                 "modelId", "claude-sonnet-4",
-                "summaryNote", "Ready for review" ) );
+                "summaryNote", "Ready for review",
+                "branchOrCommit", "feat/core-p0",
+                "changedFiles", List.of( "src/Main.java" ),
+                "testCommand", "./gradlew test",
+                "testSummary", "28 passed, 0 failed" ) );
 
-        // 8. Verify UI API shows P0 in IN_REVIEW and P1 still locked
+        // 8. Verify UI API shows P0 in IN_REVIEW with structured evidence and P1 still locked
         final Response uiSnapshotBefore = RestAssured.given()
-                .get( "/ui/api/plans/" + planId )
+                .get( "/ui/api/blueprints/" + blueprintId )
                 .then()
                 .statusCode( 200 )
                 .extract()
@@ -145,10 +191,12 @@ class McpAndUiIntegrationTest
         final JsonNode snapBefore = MAPPER.readTree( uiSnapshotBefore.asString() );
         assertEquals( "P0", snapBefore.path( "activePriorityTier" ).asText() );
         assertTrue( snapBefore.path( "tiers" ).get( 1 ).path( "locked" ).asBoolean() );
+        assertEquals( "feat/core-p0", snapBefore.path( "tiers" ).get( 0 ).path( "tasks" ).get( 0 )
+                .path( "evidence" ).path( "branchOrCommit" ).asText() );
 
         // 9. Authorized reviewer claims review and approves P0 -> unlocks P1
         final JsonNode reviewClaim = callToolJson( sessionId, "12", "claim_next_task", Map.of(
-                "planId", planId,
+                "blueprintId", blueprintId,
                 "agentId", "rev-1",
                 "role", "REVIEWER",
                 "modelId", "gemini-2.5-pro" ) );
@@ -161,9 +209,9 @@ class McpAndUiIntegrationTest
                 "reviewNote", "Approved" ) );
         assertEquals( "P1", approval.path( "unlockedPriorityTier" ).asText() );
 
-        // 10. Verify UI API now shows P1 unlocked and active
+        // 10. Verify UI API now shows P1 unlocked and active, and model telemetry records coder + reviewer stats
         final Response uiSnapshotAfter = RestAssured.given()
-                .get( "/ui/api/plans/" + planId )
+                .get( "/ui/api/blueprints/" + blueprintId )
                 .then()
                 .statusCode( 200 )
                 .extract()
@@ -171,6 +219,19 @@ class McpAndUiIntegrationTest
         final JsonNode snapAfter = MAPPER.readTree( uiSnapshotAfter.asString() );
         assertEquals( "P1", snapAfter.path( "activePriorityTier" ).asText() );
         assertFalse( snapAfter.path( "tiers" ).get( 1 ).path( "locked" ).asBoolean() );
+
+        final String projectId = createdProject.path( "project" ).path( "id" ).asText();
+        final JsonNode telemetry = callToolJson( sessionId, "14", "get_model_telemetry", Map.of( "projectId", projectId ) );
+        assertEquals( projectId, telemetry.path( "projectId" ).asText() );
+        assertTrue( telemetry.path( "models" ).isArray() && telemetry.path( "models" ).size() >= 2 );
+        final Response uiTelemetryResp = RestAssured.given()
+                .get( "/ui/api/projects/" + projectId + "/telemetry" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .response();
+        final JsonNode uiTelemetry = MAPPER.readTree( uiTelemetryResp.asString() );
+        assertTrue( uiTelemetry.isArray() && uiTelemetry.size() >= 2 );
     }
 
     private String initializeMcpSession() throws Exception

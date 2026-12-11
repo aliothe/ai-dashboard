@@ -2,20 +2,22 @@ package com.aidashboard.service;
 
 import com.aidashboard.core.PriorityGatePolicy;
 import com.aidashboard.core.TeamConfigPolicy;
+import com.aidashboard.domain.Blueprint;
+import com.aidashboard.domain.BlueprintId;
+import com.aidashboard.domain.BlueprintStatus;
 import com.aidashboard.domain.DashboardEvent;
 import com.aidashboard.domain.ModelDefinition;
-import com.aidashboard.domain.OverviewPlan;
-import com.aidashboard.domain.PlanStatus;
 import com.aidashboard.domain.Priority;
 import com.aidashboard.domain.Project;
+import com.aidashboard.domain.ProjectId;
 import com.aidashboard.domain.ProjectStatus;
 import com.aidashboard.domain.ProjectSummary;
 import com.aidashboard.domain.ResourceNotFoundException;
 import com.aidashboard.domain.Task;
 import com.aidashboard.domain.TeamConfig;
 import com.aidashboard.domain.TeamScopeType;
+import com.aidashboard.persistence.BlueprintStore;
 import com.aidashboard.persistence.ModelCatalogStore;
-import com.aidashboard.persistence.PlanStore;
 import com.aidashboard.persistence.ProjectStore;
 import com.aidashboard.persistence.TaskStore;
 import com.aidashboard.persistence.TeamAssignmentStore;
@@ -30,20 +32,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.UUID;
 
 /**
- * Manages top-level projects, automatically provisioning a default overview plan and project-level team configuration.
+ * Manages top-level projects, automatically provisioning a default blueprint and project-level team configuration.
  *
  * <p>Thread safety: Stateless and thread-safe when collaborators are thread-safe.</p>
  */
 @Singleton
 public final class ProjectService
 {
-    private static final String DEFAULT_PLAN_TITLE = "Overview plan";
+    private static final String DEFAULT_BLUEPRINT_TITLE = "Primary blueprint";
 
     private final ProjectStore projectStore;
-    private final PlanStore planStore;
+    private final BlueprintStore blueprintStore;
     private final TaskStore taskStore;
     private final ModelCatalogStore modelCatalogStore;
     private final TeamAssignmentStore teamAssignmentStore;
@@ -53,13 +54,13 @@ public final class ProjectService
     private final int defaultPriorityLevels;
 
     /**
-     * Result returned when creating a project, its team config, and its default overview plan atomically.
+     * Result returned when creating a project, its team config, and its default blueprint atomically.
      *
      * @param project created project
-     * @param defaultPlan automatically provisioned default overview plan
+     * @param defaultBlueprint automatically provisioned default blueprint
      * @param team project-level team configuration
      */
-    public record CreatedProject( Project project, OverviewPlan defaultPlan, TeamConfig team )
+    public record CreatedProject( Project project, Blueprint defaultBlueprint, TeamConfig team )
     {
     }
 
@@ -67,7 +68,7 @@ public final class ProjectService
      * Creates a new {@link ProjectService}.
      *
      * @param projectStore project store; must not be {@code null}
-     * @param planStore plan store; must not be {@code null}
+     * @param blueprintStore blueprint store; must not be {@code null}
      * @param taskStore task store; must not be {@code null}
      * @param modelCatalogStore model catalog store; must not be {@code null}
      * @param teamAssignmentStore team assignment store; must not be {@code null}
@@ -79,7 +80,7 @@ public final class ProjectService
     @Inject
     public ProjectService(
             final ProjectStore projectStore,
-            final PlanStore planStore,
+            final BlueprintStore blueprintStore,
             final TaskStore taskStore,
             final ModelCatalogStore modelCatalogStore,
             final TeamAssignmentStore teamAssignmentStore,
@@ -89,7 +90,7 @@ public final class ProjectService
             @ConfigProperty( name = "dashboard.default-priority-levels", defaultValue = "3" ) final int defaultPriorityLevels )
     {
         this.projectStore = Objects.requireNonNull( projectStore, "projectStore must not be null" );
-        this.planStore = Objects.requireNonNull( planStore, "planStore must not be null" );
+        this.blueprintStore = Objects.requireNonNull( blueprintStore, "blueprintStore must not be null" );
         this.taskStore = Objects.requireNonNull( taskStore, "taskStore must not be null" );
         this.modelCatalogStore = Objects.requireNonNull( modelCatalogStore, "modelCatalogStore must not be null" );
         this.teamAssignmentStore = Objects.requireNonNull( teamAssignmentStore, "teamAssignmentStore must not be null" );
@@ -101,7 +102,7 @@ public final class ProjectService
     }
 
     /**
-     * Lists all projects with their team configuration, plan counts, completion metrics, and active priority tier.
+     * Lists all projects with their team configuration, blueprint counts, completion metrics, and active priority tier.
      *
      * @return unmodifiable list of {@link ProjectSummary}
      */
@@ -112,10 +113,10 @@ public final class ProjectService
         for( final Project project : projects )
         {
             final TeamConfig team = TeamConfigPolicy.resolveEffective(
-                    teamAssignmentStore.findByScope( TeamScopeType.PROJECT, project.id() ),
+                    teamAssignmentStore.findByScope( TeamScopeType.PROJECT, project.id().value() ),
                     List.of() );
-            final List<OverviewPlan> plans = planStore.findByProjectId( project.id() );
-            final String defaultPlanId = plans.isEmpty() ? null : plans.getFirst().id();
+            final List<Blueprint> blueprints = blueprintStore.findByProjectId( project.id() );
+            final BlueprintId defaultBlueprintId = blueprints.isEmpty() ? null : blueprints.getFirst().id();
             final List<Task> allTasks = taskStore.findByProjectId( project.id() );
             final int totalTasks = allTasks.size();
             final int completedTasks = ( int ) allTasks.stream()
@@ -125,20 +126,20 @@ public final class ProjectService
                     ? 0
                     : ( int ) Math.round( ( completedTasks * 100.0 ) / totalTasks );
             String activePriorityTier = null;
-            if( defaultPlanId != null )
+            if( defaultBlueprintId != null )
             {
-                final List<Task> defaultPlanTasks = allTasks.stream()
-                        .filter( task -> defaultPlanId.equals( task.planId() ) )
+                final List<Task> defaultTasks = allTasks.stream()
+                        .filter( task -> defaultBlueprintId.equals( task.blueprintId() ) )
                         .toList();
-                activePriorityTier = PriorityGatePolicy.activePriorityTier( defaultPlanTasks )
+                activePriorityTier = PriorityGatePolicy.activePriorityTier( defaultTasks )
                         .map( Priority::label )
                         .orElse( null );
             }
             summaries.add( new ProjectSummary(
                     project,
                     team,
-                    defaultPlanId,
-                    plans.size(),
+                    defaultBlueprintId,
+                    blueprints.size(),
                     totalTasks,
                     completedTasks,
                     completionPercent,
@@ -154,7 +155,7 @@ public final class ProjectService
      * @return the {@link Project}
      * @throws ResourceNotFoundException if the project does not exist
      */
-    public Project getProject( final String projectId )
+    public Project getProject( final ProjectId projectId )
     {
         Objects.requireNonNull( projectId, "projectId must not be null" );
         return projectStore.findById( projectId )
@@ -162,17 +163,18 @@ public final class ProjectService
     }
 
     /**
-     * Creates a project, persists its default team configuration, and creates its default overview plan atomically.
+     * Creates a project, persists its default team configuration, and creates its default blueprint in
+     * {@link BlueprintStatus#DRAFT} atomically.
      *
      * @param name project name
      * @param description optional project description
      * @param orchestratorModelId single orchestrator model ID
      * @param coderModelIds one or more coder model IDs
      * @param reviewerModelIds one or more reviewer model IDs
-     * @param initialPlanTitle optional title for the default overview plan
-     * @param initialPlanSummary optional Markdown summary for the default overview plan
+     * @param initialBlueprintTitle optional title for the default blueprint
+     * @param initialBlueprintSummary optional Markdown summary for the default blueprint
      * @param priorityLevels optional priority level count ({@code 1..10}); uses configured default ({@code 3}) when {@code null}
-     * @return {@link CreatedProject} containing the persisted project, default plan, and team config
+     * @return {@link CreatedProject} containing the persisted project, default blueprint, and team config
      */
     public CreatedProject createProject(
             final String name,
@@ -180,17 +182,55 @@ public final class ProjectService
             final String orchestratorModelId,
             final List<String> coderModelIds,
             final List<String> reviewerModelIds,
-            final String initialPlanTitle,
-            final String initialPlanSummary,
+            final String initialBlueprintTitle,
+            final String initialBlueprintSummary,
             final Integer priorityLevels )
+    {
+        return createProject(
+                name,
+                description,
+                orchestratorModelId,
+                coderModelIds,
+                reviewerModelIds,
+                initialBlueprintTitle,
+                initialBlueprintSummary,
+                priorityLevels,
+                false );
+    }
+
+    /**
+     * Creates a project, persists its default team configuration, and creates its default blueprint atomically.
+     *
+     * @param name project name
+     * @param description optional project description
+     * @param orchestratorModelId single orchestrator model ID
+     * @param coderModelIds one or more coder model IDs
+     * @param reviewerModelIds one or more reviewer model IDs
+     * @param initialBlueprintTitle optional title for the default blueprint
+     * @param initialBlueprintSummary optional Markdown summary for the default blueprint
+     * @param priorityLevels optional priority level count ({@code 1..10}); uses configured default ({@code 3}) when {@code null}
+     * @param startImmediately when {@code true}, starts the default blueprint in {@link BlueprintStatus#ACTIVE}; when
+     *        {@code false}, creates it in {@link BlueprintStatus#DRAFT} awaiting human approval
+     * @return {@link CreatedProject} containing the persisted project, default blueprint, and team config
+     */
+    public CreatedProject createProject(
+            final String name,
+            final String description,
+            final String orchestratorModelId,
+            final List<String> coderModelIds,
+            final List<String> reviewerModelIds,
+            final String initialBlueprintTitle,
+            final String initialBlueprintSummary,
+            final Integer priorityLevels,
+            final boolean startImmediately )
     {
         final TeamConfig team = new TeamConfig( orchestratorModelId, coderModelIds, reviewerModelIds, false );
         final int resolvedLevels = Optional.ofNullable( priorityLevels ).orElse( defaultPriorityLevels );
         Priority.validateLevelCount( resolvedLevels );
 
         final Instant now = clock.instant();
-        final String projectId = UUID.randomUUID().toString();
-        final String planId = UUID.randomUUID().toString();
+        final ProjectId projectId = ProjectId.random();
+        final BlueprintId blueprintId = BlueprintId.random();
         final Project project = new Project(
                 projectId,
                 name,
@@ -198,16 +238,17 @@ public final class ProjectService
                 ProjectStatus.ACTIVE,
                 now,
                 now );
-        final String planTitle = ( initialPlanTitle == null || initialPlanTitle.isBlank() )
-                ? DEFAULT_PLAN_TITLE
-                : initialPlanTitle.trim();
-        final String planSummary = initialPlanSummary == null ? "" : initialPlanSummary;
-        final OverviewPlan defaultPlan = new OverviewPlan(
-                planId,
+        final String blueprintTitle = ( initialBlueprintTitle == null || initialBlueprintTitle.isBlank() )
+                ? DEFAULT_BLUEPRINT_TITLE
+                : initialBlueprintTitle.trim();
+        final String blueprintSummary = initialBlueprintSummary == null ? "" : initialBlueprintSummary;
+        final BlueprintStatus initialStatus = startImmediately ? BlueprintStatus.ACTIVE : BlueprintStatus.DRAFT;
+        final Blueprint defaultBlueprint = new Blueprint(
+                blueprintId,
                 projectId,
-                planTitle,
-                planSummary,
-                PlanStatus.ACTIVE,
+                blueprintTitle,
+                blueprintSummary,
+                initialStatus,
                 resolvedLevels,
                 true,
                 now,
@@ -220,16 +261,16 @@ public final class ProjectService
             projectStore.insert( project );
             teamAssignmentStore.replaceForScope(
                     TeamScopeType.PROJECT,
-                    projectId,
-                    TeamConfigService.toAssignments( TeamScopeType.PROJECT, projectId, team, now ) );
-            planStore.insert( defaultPlan );
-            return new CreatedProject( project, defaultPlan, team );
+                    projectId.value(),
+                    TeamConfigService.toAssignments( TeamScopeType.PROJECT, projectId.value(), team, now ) );
+            blueprintStore.insert( defaultBlueprint );
+            return new CreatedProject( project, defaultBlueprint, team );
         } );
 
         eventPublisher.publish( DashboardEvent.of(
                 "project.updated",
                 project.id(),
-                defaultPlan.id(),
+                defaultBlueprint.id(),
                 null,
                 "Created project '" + project.name() + "' with " + resolvedLevels + " priority levels",
                 now ) );

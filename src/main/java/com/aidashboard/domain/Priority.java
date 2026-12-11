@@ -4,7 +4,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Represents a zero-based priority rank within an overview plan, where {@code 0} ({@code P0}) is the highest priority.
+ * Represents a zero-based priority rank within a blueprint, where {@code 0} ({@code P0}) is the highest priority.
  *
  * <p>Thread safety: Immutable value object.</p>
  *
@@ -12,10 +12,10 @@ import java.util.Objects;
  */
 public record Priority( int rank ) implements Comparable<Priority>
 {
-    /** Minimum allowed number of priority levels per overview plan. */
+    /** Minimum allowed number of priority levels per blueprint. */
     public static final int MIN_LEVELS = 1;
 
-    /** Maximum allowed number of priority levels per overview plan. */
+    /** Maximum allowed number of priority levels per blueprint. */
     public static final int MAX_LEVELS = 10;
 
     /** Default number of priority levels when none is specified. */

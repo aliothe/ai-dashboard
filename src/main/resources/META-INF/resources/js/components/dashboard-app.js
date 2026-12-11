@@ -13,10 +13,11 @@ class DashboardApp extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this._models = [];
     this._projects = [];
-    this._plans = [];
+    this._blueprints = [];
     this._selectedProjectId = null;
-    this._selectedPlanId = null;
+    this._selectedBlueprintId = null;
     this._snapshot = null;
+    this._telemetry = [];
     this._selectedTask = null;
     this._selectedTaskEvents = [];
     this._activity = [];
@@ -60,9 +61,9 @@ class DashboardApp extends HTMLElement {
         this._selectedProjectId = projects[0].project.id;
       }
       if (this._selectedProjectId) {
-        await this.loadProjectPlans(this._selectedProjectId, true);
+        await this.loadProjectBlueprints(this._selectedProjectId, true);
       } else {
-        this._plans = [];
+        this._blueprints = [];
         this._snapshot = null;
       }
       this.syncViews();
@@ -71,14 +72,19 @@ class DashboardApp extends HTMLElement {
     }
   }
 
-  async loadProjectPlans(projectId, keepPlanIfPresent = false) {
-    this._plans = await api.listPlans(projectId);
-    const matchesExisting = keepPlanIfPresent && this._plans.some((p) => p.id === this._selectedPlanId);
+  async loadProjectBlueprints(projectId, keepBlueprintIfPresent = false) {
+    const [blueprints, telemetry] = await Promise.all([
+      api.listBlueprints(projectId),
+      api.getProjectTelemetry(projectId)
+    ]);
+    this._blueprints = blueprints;
+    this._telemetry = telemetry;
+    const matchesExisting = keepBlueprintIfPresent && this._blueprints.some((b) => b.id === this._selectedBlueprintId);
     if (!matchesExisting) {
-      this._selectedPlanId = this._plans.length > 0 ? this._plans[0].id : null;
+      this._selectedBlueprintId = this._blueprints.length > 0 ? this._blueprints[0].id : null;
     }
-    if (this._selectedPlanId) {
-      this._snapshot = await api.getPlanSnapshot(this._selectedPlanId);
+    if (this._selectedBlueprintId) {
+      this._snapshot = await api.getBlueprintSnapshot(this._selectedBlueprintId);
     } else {
       this._snapshot = null;
     }
@@ -93,10 +99,10 @@ class DashboardApp extends HTMLElement {
       this._models = models;
       this._projects = projects;
       if (this._selectedProjectId && projects.some((p) => p.project.id === this._selectedProjectId)) {
-        await this.loadProjectPlans(this._selectedProjectId, true);
+        await this.loadProjectBlueprints(this._selectedProjectId, true);
       } else if (projects.length > 0) {
         this._selectedProjectId = projects[0].project.id;
-        await this.loadProjectPlans(this._selectedProjectId, false);
+        await this.loadProjectBlueprints(this._selectedProjectId, false);
       }
       if (this._selectedTask) {
         const allTasks = (this._snapshot?.tiers || []).flatMap((tier) => tier.tasks);
@@ -135,14 +141,14 @@ class DashboardApp extends HTMLElement {
     this.shadowRoot.addEventListener('select-project', async (e) => {
       this._selectedProjectId = e.detail.projectId;
       this._selectedTask = null;
-      await this.loadProjectPlans(this._selectedProjectId, false);
+      await this.loadProjectBlueprints(this._selectedProjectId, false);
       this.syncViews();
     });
 
-    this.shadowRoot.addEventListener('select-plan', async (e) => {
-      this._selectedPlanId = e.detail.planId;
+    this.shadowRoot.addEventListener('select-blueprint', async (e) => {
+      this._selectedBlueprintId = e.detail.blueprintId;
       this._selectedTask = null;
-      this._snapshot = await api.getPlanSnapshot(this._selectedPlanId);
+      this._snapshot = await api.getBlueprintSnapshot(this._selectedBlueprintId);
       this.syncViews();
     });
 
@@ -169,6 +175,63 @@ class DashboardApp extends HTMLElement {
       }
     });
 
+    this.shadowRoot.addEventListener('task-edit', async (e) => {
+      const { taskId, title, description, priority } = e.detail;
+      try {
+        const result = await api.updateTask(taskId, { title, description, priority });
+        const extra = result.preemptedTasks.length > 0
+          ? ` (preempted ${result.preemptedTasks.length} lower-priority task(s))`
+          : result.unlockedPriorityTier
+            ? ` (unlocked ${result.unlockedPriorityTier})`
+            : '';
+        this.showToast(`Updated task${extra}`, 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('task-comment', async (e) => {
+      try {
+        await api.addTaskComment(e.detail.taskId, e.detail.note);
+        this.showToast('Posted guidance comment', 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('task-release-claim', async (e) => {
+      try {
+        await api.releaseTaskClaim(e.detail.taskId, e.detail.note);
+        this.showToast('Released agent claim', 'info');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('task-human-approve', async (e) => {
+      try {
+        const result = await api.approveTaskAsHuman(e.detail.taskId, e.detail.note);
+        const unlock = result.unlockedPriorityTier ? ` — unlocked ${result.unlockedPriorityTier}` : '';
+        this.showToast(`Approved task as human${unlock}`, 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('task-human-changes', async (e) => {
+      try {
+        await api.requestChangesAsHuman(e.detail.taskId, e.detail.note);
+        this.showToast('Requested changes — returned task to TODO', 'info');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
     this.shadowRoot.addEventListener('save-project-team', async (e) => {
       if (!this._selectedProjectId) {
         return;
@@ -182,26 +245,26 @@ class DashboardApp extends HTMLElement {
       }
     });
 
-    this.shadowRoot.addEventListener('save-plan-team-override', async (e) => {
-      if (!this._selectedPlanId) {
+    this.shadowRoot.addEventListener('save-blueprint-team-override', async (e) => {
+      if (!this._selectedBlueprintId) {
         return;
       }
       try {
-        await api.setPlanTeamOverride(this._selectedPlanId, e.detail);
-        this.showToast('Applied plan-level model override', 'success');
+        await api.setBlueprintTeamOverride(this._selectedBlueprintId, e.detail);
+        this.showToast('Applied blueprint-level model override', 'success');
         await this.refreshActiveState();
       } catch (err) {
         this.showToast(err.message, 'error');
       }
     });
 
-    this.shadowRoot.addEventListener('clear-plan-team-override', async () => {
-      if (!this._selectedPlanId) {
+    this.shadowRoot.addEventListener('clear-blueprint-team-override', async () => {
+      if (!this._selectedBlueprintId) {
         return;
       }
       try {
-        await api.clearPlanTeamOverride(this._selectedPlanId);
-        this.showToast('Reset plan to project default models', 'success');
+        await api.clearBlueprintTeamOverride(this._selectedBlueprintId);
+        this.showToast('Reset blueprint to project default models', 'success');
         await this.refreshActiveState();
       } catch (err) {
         this.showToast(err.message, 'error');
@@ -210,9 +273,92 @@ class DashboardApp extends HTMLElement {
 
     this.shadowRoot.addEventListener('open-new-project', () => this.openModal('new-project'));
     this.shadowRoot.addEventListener('open-models-modal', () => this.openModal('models'));
-    this.shadowRoot.addEventListener('open-new-plan', () => this.openModal('new-plan'));
-    this.shadowRoot.addEventListener('open-edit-plan', (e) => this.openModal('edit-plan', e.detail.plan));
+    this.shadowRoot.addEventListener('open-new-blueprint', () => this.openModal('new-blueprint'));
+    this.shadowRoot.addEventListener('open-edit-blueprint', (e) => this.openModal('edit-blueprint', e.detail.blueprint));
     this.shadowRoot.addEventListener('open-new-task', (e) => this.openModal('new-task', e.detail));
+
+    this.shadowRoot.addEventListener('approve-blueprint', async (e) => {
+      try {
+        await api.approveBlueprint(e.detail.blueprintId);
+        this.showToast('Blueprint approved — Coders and Reviewers can now claim tasks', 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('pause-blueprint', async (e) => {
+      try {
+        await api.pauseBlueprint(e.detail.blueprintId);
+        this.showToast('Blueprint paused — agent claiming and progress are halted', 'info');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('resume-blueprint', async (e) => {
+      try {
+        await api.resumeBlueprint(e.detail.blueprintId);
+        this.showToast('Blueprint resumed — agents can continue executing tasks', 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('archive-blueprint', async (e) => {
+      try {
+        await api.archiveBlueprint(e.detail.blueprintId);
+        this.showToast('Blueprint archived', 'info');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('copy-orchestrator-brief', async () => {
+      await this.copyOrchestratorBrief();
+    });
+  }
+
+  async copyOrchestratorBrief() {
+    if (!this._snapshot) {
+      return;
+    }
+    const { blueprint, effectiveTeam } = this._snapshot;
+    const projectSummary = this._projects.find((p) => p.project.id === blueprint.projectId);
+    const projectName = projectSummary?.project?.name || blueprint.projectId;
+    const brief = [
+      `# Orchestrator brief: ${projectName} / ${blueprint.title}`,
+      '',
+      `- MCP Server URL: ${window.location.origin}/mcp`,
+      `- Project ID: ${blueprint.projectId}`,
+      `- Blueprint ID: ${blueprint.id}`,
+      `- Blueprint status: ${blueprint.status}`,
+      `- Priority levels: ${blueprint.priorityLevels} (P0 highest .. P${blueprint.priorityLevels - 1} lowest)`,
+      `- Orchestrator model: ${effectiveTeam.orchestratorModelId}`,
+      `- Authorized Coder models: ${effectiveTeam.coderModelIds.join(', ')}`,
+      `- Authorized Reviewer models: ${effectiveTeam.reviewerModelIds.join(', ')}`,
+      '',
+      '## Blueprint overview',
+      blueprint.summaryMarkdown || '(No summary provided yet)',
+      '',
+      '## MCP workflow instructions',
+      `1. Call get_blueprint(blueprintId="${blueprint.id}") and get_team_config(blueprintId="${blueprint.id}") to inspect current state.`,
+      '2. As Orchestrator, call create_task to populate prioritized tasks (P0..P(N-1)).',
+      '3. Wait until the blueprint status is ACTIVE (approved by the human in the dashboard).',
+      '4. Dispatch authorized Coders to call claim_next_task(role="CODER"), report_task_progress, and submit_for_review.',
+      '5. Dispatch authorized Reviewers to call claim_next_task(role="REVIEWER") and approve_task or request_changes.',
+      '6. Respect strict priority gating: lower tiers stay locked until all higher-priority tasks are approved.'
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(brief);
+      this.showToast('Copied Orchestrator brief to clipboard', 'success');
+    } catch {
+      this.openModal('brief-fallback', brief);
+    }
   }
 
   _classifyEvent(type) {
@@ -363,6 +509,32 @@ class DashboardApp extends HTMLElement {
           flex-direction: column;
           gap: 12px;
         }
+        .attention-bar {
+          background: var(--accent-danger-bg);
+          border: 1px solid var(--accent-danger);
+          border-radius: var(--radius-md);
+          padding: 10px 14px;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px;
+          font-size: 12px;
+        }
+        .attention-title {
+          font-weight: 700;
+          color: var(--accent-danger);
+        }
+        .attention-btn {
+          background: var(--bg-surface);
+          color: var(--text-primary);
+          border: 1px solid var(--border-strong);
+          border-radius: var(--radius-sm);
+          padding: 4px 8px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .attention-btn:hover { border-color: var(--accent-primary); }
         .toast {
           position: fixed;
           bottom: 18px;
@@ -542,23 +714,67 @@ class DashboardApp extends HTMLElement {
     }
 
     main.innerHTML = '';
-    const planHeader = document.createElement('plan-header');
-    planHeader.data = { snapshot: this._snapshot, plans: this._plans };
-    main.appendChild(planHeader);
+    const blueprintHeader = document.createElement('blueprint-header');
+    blueprintHeader.data = { snapshot: this._snapshot, blueprints: this._blueprints };
+    main.appendChild(blueprintHeader);
 
     const teamPanel = document.createElement('team-config-panel');
     teamPanel.data = {
       models: this._models,
       team: this._snapshot.effectiveTeam,
-      scope: this._snapshot.effectiveTeam.planOverrideApplied ? 'PLAN' : 'PROJECT'
+      scope: this._snapshot.effectiveTeam.blueprintOverrideApplied ? 'BLUEPRINT' : 'PROJECT'
     };
     main.appendChild(teamPanel);
 
+    const telemetryPanel = document.createElement('model-telemetry-panel');
+    telemetryPanel.data = this._telemetry;
+    main.appendChild(telemetryPanel);
+
+    const attention = this._snapshot.attention;
+    if (attention && attention.needsHumanCount > 0) {
+      const allTasks = (this._snapshot.tiers || []).flatMap((tier) => tier.tasks);
+      const taskById = new Map(allTasks.map((t) => [t.id, t]));
+      const bar = document.createElement('div');
+      bar.className = 'attention-bar';
+      const buttons = [];
+      if (attention.awaitingBlueprintApproval) {
+        buttons.push(`<button class="attention-btn" data-approve-now="true">Approve draft blueprint</button>`);
+      }
+      for (const id of attention.manualBlockedTaskIds) {
+        const task = taskById.get(id);
+        if (task) buttons.push(`<button class="attention-btn" data-jump-task="${escapeHtml(id)}">Blocked: ${escapeHtml(task.title)}</button>`);
+      }
+      for (const id of attention.staleTaskIds) {
+        const task = taskById.get(id);
+        if (task) buttons.push(`<button class="attention-btn" data-jump-task="${escapeHtml(id)}">Stale: ${escapeHtml(task.title)}</button>`);
+      }
+      for (const id of attention.reviewLoopTaskIds) {
+        const task = taskById.get(id);
+        if (task) buttons.push(`<button class="attention-btn" data-jump-task="${escapeHtml(id)}">Review loop: ${escapeHtml(task.title)}</button>`);
+      }
+      bar.innerHTML = `<span class="attention-title">Needs human attention (${attention.needsHumanCount})</span>${buttons.join('')}`;
+      bar.querySelector('[data-approve-now]')?.addEventListener('click', () => {
+        this.shadowRoot.dispatchEvent(new CustomEvent('approve-blueprint', { detail: { blueprintId: this._snapshot.blueprint.id } }));
+      });
+      bar.querySelectorAll('[data-jump-task]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const task = taskById.get(btn.dataset.jumpTask);
+          if (task) {
+            this._selectedTask = task;
+            this._selectedTaskEvents = await api.getTaskEvents(task.id);
+            this.syncDrawer();
+          }
+        });
+      });
+      main.appendChild(bar);
+    }
+
     const lanes = document.createElement('div');
     lanes.className = 'lanes';
+    const healthMap = attention?.taskHealth || {};
     for (const tier of this._snapshot.tiers) {
       const lane = document.createElement('priority-lane');
-      lane.data = tier;
+      lane.data = { tier, taskHealth: healthMap };
       lanes.appendChild(lane);
     }
     main.appendChild(lanes);
@@ -567,7 +783,13 @@ class DashboardApp extends HTMLElement {
   syncDrawer() {
     const drawer = this.shadowRoot.getElementById('drawer');
     if (drawer) {
-      drawer.data = { task: this._selectedTask, events: this._selectedTaskEvents };
+      const healthMap = this._snapshot?.attention?.taskHealth || {};
+      drawer.data = {
+        task: this._selectedTask,
+        events: this._selectedTaskEvents,
+        priorityLevels: this._snapshot?.blueprint?.priorityLevels ?? 3,
+        health: this._selectedTask ? (healthMap[this._selectedTask.id] || null) : null
+      };
     }
   }
 
@@ -622,16 +844,22 @@ class DashboardApp extends HTMLElement {
                 <textarea name="description" placeholder="High-level goal of this project"></textarea>
               </div>
               <div class="field">
-                <label>Default overview plan title</label>
-                <input type="text" name="initialPlanTitle" value="Overview plan">
+                <label>Default blueprint title</label>
+                <input type="text" name="initialBlueprintTitle" value="Primary blueprint">
               </div>
               <div class="field">
-                <label>Overview plan summary</label>
-                <textarea name="initialPlanSummary" placeholder="Architecture notes, milestones, and deliverables"></textarea>
+                <label>Blueprint summary</label>
+                <textarea name="initialBlueprintSummary" placeholder="Architecture notes, milestones, and deliverables"></textarea>
               </div>
               <div class="field">
                 <label>Priority levels (1&ndash;10, default 3: P0, P1, P2)</label>
                 <input type="number" name="priorityLevels" min="1" max="10" value="3" required>
+              </div>
+              <div class="field">
+                <label class="chip" style="width:fit-content;">
+                  <input type="checkbox" name="startImmediately">
+                  Start blueprint immediately as ACTIVE (skip DRAFT human approval)
+                </label>
               </div>
               <div class="field">
                 <label>Orchestrator model (select 1)</label>
@@ -667,15 +895,16 @@ class DashboardApp extends HTMLElement {
           const created = await api.createProject({
             name: form.name.value,
             description: form.description.value,
-            initialPlanTitle: form.initialPlanTitle.value,
-            initialPlanSummary: form.initialPlanSummary.value,
+            initialBlueprintTitle: form.initialBlueprintTitle.value,
+            initialBlueprintSummary: form.initialBlueprintSummary.value,
             priorityLevels: Number(form.priorityLevels.value),
+            startImmediately: form.startImmediately.checked,
             orchestratorModelId: form.orchestratorModelId.value,
             coderModelIds: [...form.querySelectorAll('input[name="coderModelIds"]:checked')].map((el) => el.value),
             reviewerModelIds: [...form.querySelectorAll('input[name="reviewerModelIds"]:checked')].map((el) => el.value)
           });
           this._selectedProjectId = created.project.id;
-          this._selectedPlanId = created.defaultPlan.id;
+          this._selectedBlueprintId = created.defaultBlueprint.id;
           this.closeModal();
           this.showToast(`Created project '${created.project.name}'`, 'success');
           await this.refreshActiveState();
@@ -686,30 +915,37 @@ class DashboardApp extends HTMLElement {
       return;
     }
 
-    if (kind === 'new-plan' || kind === 'edit-plan') {
-      const isEdit = kind === 'edit-plan';
-      const plan = isEdit ? payload : null;
+    if (kind === 'new-blueprint' || kind === 'edit-blueprint') {
+      const isEdit = kind === 'edit-blueprint';
+      const blueprint = isEdit ? payload : null;
       root.innerHTML = `
         <div class="modal-backdrop" id="backdrop">
           <div class="modal">
-            <h3>${isEdit ? 'Plan settings' : 'Add overview plan'}</h3>
+            <h3>${isEdit ? 'Blueprint settings' : 'Add blueprint'}</h3>
             <form id="modal-form">
               <div class="field">
-                <label>Plan title</label>
-                <input type="text" name="title" required value="${escapeHtml(plan?.title || '')}" placeholder="e.g. Phase 2: Hardening">
+                <label>Blueprint title</label>
+                <input type="text" name="title" required value="${escapeHtml(blueprint?.title || '')}" placeholder="e.g. Phase 2: Hardening">
               </div>
               <div class="field">
-                <label>Overview summary</label>
-                <textarea name="summaryMarkdown">${escapeHtml(plan?.summaryMarkdown || '')}</textarea>
+                <label>Blueprint summary</label>
+                <textarea name="summaryMarkdown">${escapeHtml(blueprint?.summaryMarkdown || '')}</textarea>
               </div>
               <div class="field">
                 <label>Priority levels (1&ndash;10, default 3)</label>
-                <input type="number" name="priorityLevels" min="1" max="10" value="${plan?.priorityLevels ?? 3}" required>
+                <input type="number" name="priorityLevels" min="1" max="10" value="${blueprint?.priorityLevels ?? 3}" required>
                 <div class="hint">Tiers are numbered P0 (highest) through P(N-1).</div>
               </div>
+              ${!isEdit ? `
+              <div class="field">
+                <label class="chip" style="width:fit-content;">
+                  <input type="checkbox" name="startImmediately">
+                  Start blueprint immediately as ACTIVE (skip DRAFT human approval)
+                </label>
+              </div>` : ''}
               <div class="modal-actions">
                 <button type="button" class="btn-secondary" id="cancel-modal">Cancel</button>
-                <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Create plan'}</button>
+                <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Create blueprint'}</button>
               </div>
             </form>
           </div>
@@ -721,20 +957,21 @@ class DashboardApp extends HTMLElement {
         const form = e.target;
         try {
           if (isEdit) {
-            await api.updatePlan(plan.id, {
+            await api.updateBlueprint(blueprint.id, {
               title: form.title.value,
               summaryMarkdown: form.summaryMarkdown.value,
               priorityLevels: Number(form.priorityLevels.value)
             });
-            this.showToast('Updated overview plan', 'success');
+            this.showToast('Updated blueprint', 'success');
           } else {
-            const created = await api.createPlan(this._selectedProjectId, {
+            const created = await api.createBlueprint(this._selectedProjectId, {
               title: form.title.value,
               summaryMarkdown: form.summaryMarkdown.value,
-              priorityLevels: Number(form.priorityLevels.value)
+              priorityLevels: Number(form.priorityLevels.value),
+              startImmediately: form.startImmediately.checked
             });
-            this._selectedPlanId = created.id;
-            this.showToast(`Created plan '${created.title}'`, 'success');
+            this._selectedBlueprintId = created.id;
+            this.showToast(`Created blueprint '${created.title}'`, 'success');
           }
           this.closeModal();
           await this.refreshActiveState();
@@ -746,7 +983,7 @@ class DashboardApp extends HTMLElement {
     }
 
     if (kind === 'new-task') {
-      const levels = this._snapshot?.plan?.priorityLevels ?? 3;
+      const levels = this._snapshot?.blueprint?.priorityLevels ?? 3;
       const defaultPriority = payload?.priority || 'P0';
       const options = Array.from({ length: levels }, (_, i) => `P${i}`);
       root.innerHTML = `
@@ -782,7 +1019,7 @@ class DashboardApp extends HTMLElement {
         e.preventDefault();
         const form = e.target;
         try {
-          const result = await api.createTask(this._selectedPlanId, {
+          const result = await api.createTask(this._selectedBlueprintId, {
             title: form.title.value,
             description: form.description.value,
             priority: form.priority.value
@@ -797,6 +1034,24 @@ class DashboardApp extends HTMLElement {
           this.showToast(err.message, 'error');
         }
       });
+      return;
+    }
+
+    if (kind === 'brief-fallback') {
+      root.innerHTML = `
+        <div class="modal-backdrop" id="backdrop">
+          <div class="modal">
+            <h3>Orchestrator brief</h3>
+            <div class="field">
+              <textarea readonly style="min-height:260px; font-family:var(--font-mono); font-size:12px;">${escapeHtml(payload)}</textarea>
+            </div>
+            <div class="modal-actions">
+              <button type="button" class="btn-primary" id="cancel-modal">Close</button>
+            </div>
+          </div>
+        </div>
+      `;
+      this._wireModalClose(root);
       return;
     }
 

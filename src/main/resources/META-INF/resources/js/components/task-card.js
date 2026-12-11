@@ -1,4 +1,4 @@
-import { escapeHtml, statusLabel } from '../utils.js';
+import { escapeHtml, formatDuration, statusLabel } from '../utils.js';
 
 /**
  * Displays a single prioritized task card with status, coder/reviewer model badges, preemption state, and progress.
@@ -9,11 +9,13 @@ class TaskCard extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this._task = null;
     this._locked = false;
+    this._health = null;
   }
 
-  set data({ task, locked }) {
+  set data({ task, locked, health }) {
     this._task = task;
     this._locked = Boolean(locked);
+    this._health = health || null;
     this.render();
   }
 
@@ -30,6 +32,24 @@ class TaskCard extends HTMLElement {
       : '';
     const manualBlockBadge = (t.status === 'BLOCKED' && t.blockedReason === 'MANUAL')
       ? `<span class="badge manual">Manual blocker</span>`
+      : '';
+    const staleBadge = this._health?.stale
+      ? `<span class="badge stale">Stale (${escapeHtml(formatDuration(this._health.idleSeconds))})</span>`
+      : '';
+    const loopBadge = this._health?.reviewLoop
+      ? `<span class="badge loop">Review loop (${this._health.reviewCycles}x)</span>`
+      : '';
+    const durationBadge = (this._health && this._health.totalWorkSeconds > 0)
+      ? `<span class="badge duration" title="Coding: ${escapeHtml(formatDuration(this._health.codingSeconds))} · Review: ${escapeHtml(formatDuration(this._health.reviewSeconds))} · Total active: ${escapeHtml(formatDuration(this._health.totalWorkSeconds))}">${escapeHtml(formatDuration(this._health.totalWorkSeconds))}</span>`
+      : '';
+
+    const hasEvidence = t.evidence && (t.evidence.branchOrCommit || t.evidence.testSummary || (t.evidence.changedFiles && t.evidence.changedFiles.length > 0));
+    const evidenceStrip = hasEvidence
+      ? `<div class="evidence-strip">
+           ${t.evidence.branchOrCommit ? `<span class="ev-chip">${escapeHtml(t.evidence.branchOrCommit)}</span>` : ''}
+           ${t.evidence.testSummary ? `<span class="ev-chip ok">${escapeHtml(t.evidence.testSummary)}</span>` : ''}
+           ${t.evidence.changedFiles?.length ? `<span class="ev-chip">${t.evidence.changedFiles.length} files</span>` : ''}
+         </div>`
       : '';
 
     const coderChip = t.coderModelId
@@ -94,6 +114,25 @@ class TaskCard extends HTMLElement {
         .badge.cancelled { background: var(--border-subtle); color: var(--text-muted); text-decoration: line-through; }
         .badge.preempted { background: var(--accent-warning-bg); color: var(--accent-warning); }
         .badge.manual { background: var(--accent-danger-bg); color: var(--accent-danger); }
+        .badge.stale { background: var(--accent-danger-bg); color: var(--accent-danger); }
+        .badge.loop { background: var(--accent-warning-bg); color: var(--accent-warning); }
+        .badge.duration {
+          font-family: var(--font-mono);
+          background: var(--bg-surface);
+          border: 1px solid var(--border-subtle);
+          color: var(--text-secondary);
+        }
+        .evidence-strip { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; }
+        .ev-chip {
+          font-family: var(--font-mono);
+          font-size: 10px;
+          padding: 2px 6px;
+          border-radius: 4px;
+          background: var(--bg-surface);
+          border: 1px solid var(--border-subtle);
+          color: var(--text-secondary);
+        }
+        .ev-chip.ok { color: var(--accent-success); border-color: var(--accent-success); }
 
         .note {
           font-size: 12px;
@@ -150,11 +189,15 @@ class TaskCard extends HTMLElement {
           <span class="title">${escapeHtml(t.title)}</span>
           <div class="badges">
             <span class="badge ${statusClass}">${escapeHtml(statusLabel(t.status))}</span>
+            ${durationBadge}
             ${preemptedBadge}
             ${manualBlockBadge}
+            ${staleBadge}
+            ${loopBadge}
           </div>
         </div>
         ${t.latestNote ? `<p class="note">${escapeHtml(t.latestNote)}</p>` : ''}
+        ${evidenceStrip}
         ${(coderChip || reviewerChip) ? `<div class="agents">${coderChip}${reviewerChip}</div>` : ''}
         <div class="progress-wrap">
           <div class="track"><div class="fill" style="width:${t.progressPercent}%"></div></div>

@@ -1,8 +1,8 @@
 package com.aidashboard.service
 
 import com.aidashboard.domain.AgentRole
+import com.aidashboard.domain.Blueprint
 import com.aidashboard.domain.DomainValidationException
-import com.aidashboard.domain.OverviewPlan
 import com.aidashboard.domain.Priority
 import com.aidashboard.domain.TeamConfig
 import com.aidashboard.domain.UnauthorizedModelRoleException
@@ -24,7 +24,7 @@ class TeamConfigSpec extends Specification
         harness = new SqliteTestHarness( tempDir )
     }
 
-    def "plan inherits project team defaults and supports partial per-plan overrides and reset"()
+    def "blueprint inherits project team defaults and supports partial per-blueprint overrides and reset"()
     {
         given:
         ProjectService.CreatedProject created = harness.projectService.createProject(
@@ -36,7 +36,7 @@ class TeamConfigSpec extends Specification
                 null,
                 null,
                 null )
-        OverviewPlan secondPlan = harness.planService.createPlan(
+        Blueprint secondBlueprint = harness.blueprintService.createBlueprint(
                 created.project().id(),
                 "Security hardening",
                 "Use GPT-5 as reviewer",
@@ -46,25 +46,25 @@ class TeamConfigSpec extends Specification
                 [ "gpt-5" ] )
 
         when:
-        TeamConfig defaultTeam = harness.teamConfigService.getEffectivePlanTeam( created.defaultPlan().id() )
-        TeamConfig overriddenTeam = harness.teamConfigService.getEffectivePlanTeam( secondPlan.id() )
+        TeamConfig defaultTeam = harness.teamConfigService.getEffectiveBlueprintTeam( created.defaultBlueprint().id() )
+        TeamConfig overriddenTeam = harness.teamConfigService.getEffectiveBlueprintTeam( secondBlueprint.id() )
 
         then:
-        !defaultTeam.planOverrideApplied()
+        !defaultTeam.blueprintOverrideApplied()
         defaultTeam.orchestratorModelId() == "claude-opus-4"
         defaultTeam.coderModelIds() == [ "claude-sonnet-4", "qwen2.5-coder-32b" ]
         defaultTeam.reviewerModelIds() == [ "gemini-2.5-pro" ]
 
-        overriddenTeam.planOverrideApplied()
+        overriddenTeam.blueprintOverrideApplied()
         overriddenTeam.orchestratorModelId() == "claude-opus-4"
         overriddenTeam.coderModelIds() == [ "claude-sonnet-4", "qwen2.5-coder-32b" ]
         overriddenTeam.reviewerModelIds() == [ "gpt-5" ]
 
         when:
-        TeamConfig cleared = harness.teamConfigService.clearPlanTeamOverride( secondPlan.id() )
+        TeamConfig cleared = harness.teamConfigService.clearBlueprintTeamOverride( secondBlueprint.id() )
 
         then:
-        !cleared.planOverrideApplied()
+        !cleared.blueprintOverrideApplied()
         cleared.reviewerModelIds() == [ "gemini-2.5-pro" ]
     }
 
@@ -113,9 +113,10 @@ class TeamConfigSpec extends Specification
                 [ "gemini-2.5-pro" ],
                 null,
                 null,
-                3 )
+                3,
+                true )
         harness.taskWorkflowService.createTask(
-                created.defaultPlan().id(),
+                created.defaultBlueprint().id(),
                 "orch-1",
                 AgentRole.ORCHESTRATOR,
                 "claude-opus-4",
@@ -125,7 +126,7 @@ class TeamConfigSpec extends Specification
 
         when:
         harness.taskWorkflowService.claimNextTask(
-                created.defaultPlan().id(),
+                created.defaultBlueprint().id(),
                 "rogue-agent",
                 AgentRole.CODER,
                 "gemini-2.5-pro" )
@@ -134,5 +135,58 @@ class TeamConfigSpec extends Specification
         UnauthorizedModelRoleException ex = thrown()
         ex.requiredRole() == AgentRole.CODER
         ex.allowedModelIds() == [ "claude-sonnet-4" ]
+    }
+
+    def "syncAvailableModels upserts harness models, optionally disables removed harness models, and emits SSE event"()
+    {
+        given:
+        harness.events.clear()
+
+        when: "harness syncs two models"
+        ModelCatalogService.ModelSyncResult first = harness.modelCatalogService.syncAvailableModels(
+                "Antigravity",
+                [
+                        new ModelCatalogService.ModelSyncItem( "agy-gemini-pro", "Gemini Pro (Antigravity)", null ),
+                        new ModelCatalogService.ModelSyncItem( "agy-claude-sonnet", "Claude Sonnet (Antigravity)", null )
+                ],
+                false )
+
+        then:
+        first.insertedCount() == 2
+        first.updatedCount() == 0
+        first.disabledCount() == 0
+        first.enabledModels()*.id().containsAll( [ "agy-gemini-pro", "agy-claude-sonnet" ] )
+        harness.events.published.any { it.type() == "model.updated" }
+
+        when: "harness re-syncs with one model removed and disableMissingFromHarness=true"
+        ModelCatalogService.ModelSyncResult second = harness.modelCatalogService.syncAvailableModels(
+                "Antigravity",
+                [
+                        new ModelCatalogService.ModelSyncItem( "agy-gemini-pro", "Gemini Pro v2", null )
+                ],
+                true )
+
+        then:
+        second.insertedCount() == 0
+        second.updatedCount() == 1
+        second.disabledCount() == 1
+        second.enabledModels()*.id().contains( "agy-gemini-pro" )
+        !second.enabledModels()*.id().contains( "agy-claude-sonnet" )
+        second.enabledModels()*.id().contains( "qwen2.5-coder-32b" )
+
+        when: "harness syncs with replaceCatalog=true to hide default placeholder models"
+        ModelCatalogService.ModelSyncResult replaced = harness.modelCatalogService.syncAvailableModels(
+                "Antigravity",
+                [
+                        new ModelCatalogService.ModelSyncItem( "gemini-4-neon-high", "Gemini 4 Neon (High)", "Antigravity" ),
+                        new ModelCatalogService.ModelSyncItem( "claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)", "Antigravity" )
+                ],
+                false,
+                true )
+
+        then:
+        replaced.insertedCount() == 2
+        replaced.disabledCount() >= 6
+        replaced.enabledModels()*.id().toSet() == [ "gemini-4-neon-high", "claude-sonnet-5-5-medium" ].toSet()
     }
 }

@@ -1,20 +1,25 @@
 # AI agent progress dashboard
 
-You can use this local-first dashboard and MCP control plane to organize AI-driven work across **Projects**, **Overview plans**, and **Prioritized tasks**, while enforcing strict priority-tier gating and mandatory reviewer approval before lower-priority work proceeds.
+You can use this local-first dashboard and MCP control plane to organize AI-driven work across **Projects**, **Blueprints**, and **Prioritized tasks**, while enforcing strict priority-tier gating and mandatory reviewer approval before lower-priority work proceeds.
 
 ## Key capabilities
 
-- **Project and overview plan hierarchy**: Group work under top-level **Projects**. Creating a project automatically provisions a default **Overview plan**, and you can add additional plans under the same project when needed.
-- **Configurable priority levels**: Choose between `1` and `10` priority tiers per overview plan (`P0` highest through `P(N-1)` lowest). New plans default to `3` tiers (`P0`, `P1`, `P2`).
-- **Strict priority gating with reviewer approval**: Lower priority tiers stay locked until every higher-priority task in the same plan is implemented by a configured **Coder** model and approved by a configured **Reviewer** model (reaching `DONE` or `CANCELLED`).
+- **Project and blueprint hierarchy**: Group work under top-level **Projects**. Creating a project automatically provisions a default **Blueprint**, and you can add additional blueprints under the same project when needed.
+- **Configurable priority levels**: Choose between `1` and `10` priority tiers per blueprint (`P0` highest through `P(N-1)` lowest). New blueprints default to `3` tiers (`P0`, `P1`, `P2`).
+- **Strict priority gating with reviewer approval**: Lower priority tiers stay locked until every higher-priority task in the same blueprint is implemented by a configured **Coder** model and approved by a configured **Reviewer** model (reaching `DONE` or `CANCELLED`).
 - **Automatic preemption and unblocking**: Inserting or reopening a higher-priority task automatically moves running lower-priority `IN_PROGRESS` tasks to `BLOCKED` (`PREEMPTED_BY_HIGHER_PRIORITY`). Once the higher priority tier finishes, preempted tasks automatically return to `TODO` while manually blocked tasks stay `BLOCKED`.
-- **Model roster control plane**: Select `1` **Orchestrator** model, `1+` **Coder** models, and `1+` **Reviewer** models per project, with optional per-plan overrides. MCP tools enforce role and model authorization on every call.
+- **Model roster control plane**: Select `1` **Orchestrator** model, `1+` **Coder** models, and `1+` **Reviewer** models per project, with optional per-blueprint overrides. MCP tools enforce role and model authorization on every call.
 - **MCP-only agent interface**: AI agents and external harnesses interact exclusively over the local Quarkus MCP Streamable HTTP endpoint (`http://127.0.0.1:8080/mcp`).
+- **Blueprint lifecycle controls**: New blueprints default to `DRAFT` so the Orchestrator can populate tasks while Coders wait for your **Approve & start blueprint** click. Pause or resume claiming at any time, archive finished blueprints, and use **Copy Orchestrator brief** for one-click agent handoff.
+- **Human-in-the-loop intervention**: Edit or reprioritize tasks directly in the detail drawer (preserving preemption and tier-unlock invariants), post human guidance comments for agents, answer and unblock manual blockers inline, release crashed agent claims, or approve/request changes directly as a human reviewer.
+- **Observability and model telemetry**: Surface a **Needs human attention** bar for draft approvals, manual blockers, stale claims (configurable via `dashboard.stale-claim-minutes`), and review loops (`>= 2` rejections), display structured submission evidence (branch/commit, changed files, test summaries), and inspect per-model first-pass approval metrics.
 - **Local Web Components UI**: Runs directly from Quarkus static resources in dark mode by default (with a theme toggle) and streams real-time updates over Server-Sent Events (`/ui/api/events`).
 
 ## Prerequisites
 
-- Java 25 (`java -version`)
+- **Java 25** (`java -version`)
+- **Modern web browser** supporting native ES modules, Web Components, and Server-Sent Events
+- **MCP-compatible agent harness** (optional for browsing the UI, required for agent execution; for example, the Antigravity CLI `agy` with Streamable HTTP MCP support)
 - No global Gradle or Node.js installation is required; use the included Gradle Wrapper (`./gradlew`).
 
 ## Run locally
@@ -27,7 +32,15 @@ To start the dashboard in Quarkus dev mode with a pre-seeded sample project, run
 ./gradlew quarkusDev
 ```
 
-Open `http://127.0.0.1:8080` in your browser. The embedded SQLite database is created automatically at `./data/dashboard.db`.
+To run dev mode against a separate SQLite test database (optionally disabling dev sample seeding), set `QUARKUS_DATASOURCE_JDBC_URL` and `_DEV_DASHBOARD_DEV_SEED_ENABLED=false`:
+
+```bash
+QUARKUS_DATASOURCE_JDBC_URL="jdbc:sqlite:/tmp/test-dashboard.db?transaction_mode=IMMEDIATE&foreign_keys=on&busy_timeout=5000&journal_mode=WAL" \
+_DEV_DASHBOARD_DEV_SEED_ENABLED=false \
+./gradlew quarkusDev
+```
+
+Open `http://127.0.0.1:8080` in your browser. By default, the embedded SQLite database is created automatically at `./data/dashboard.db`.
 
 ### Standalone local JAR
 
@@ -38,11 +51,23 @@ To build and run the packaged JVM application without dev-mode seeding, run:
 java --enable-native-access=ALL-UNNAMED -jar build/quarkus-app/quarkus-run.jar
 ```
 
+To point the dashboard at a separate SQLite file (for example, when testing), override `quarkus.datasource.jdbc.url`:
+
+```bash
+java --enable-native-access=ALL-UNNAMED \
+  -Dquarkus.datasource.jdbc.url="jdbc:sqlite:/tmp/test-dashboard.db?transaction_mode=IMMEDIATE&foreign_keys=on&busy_timeout=5000&journal_mode=WAL" \
+  -jar build/quarkus-app/quarkus-run.jar
+```
+
 Open `http://127.0.0.1:8080` in your browser.
 
-## Connect an MCP agent harness
+## Connect an MCP agent harness (for example, Antigravity)
 
-Point your MCP-compatible orchestrator or agent client at the local Streamable HTTP endpoint:
+You can keep this dashboard running locally and launch Antigravity inside any other project directory on your machine.
+
+### 1. Register the MCP server globally
+
+To make the dashboard's MCP tools available in every Antigravity session regardless of working directory, add (or merge) the **Streamable HTTP** endpoint into `~/.gemini/config/mcp_config.json`:
 
 ```json
 {
@@ -54,29 +79,53 @@ Point your MCP-compatible orchestrator or agent client at the local Streamable H
 }
 ```
 
+### 2. Install the `ai-dashboard` skill globally
+
+This repository includes a kickoff skill in [.agents/skills/ai-dashboard/SKILL.md](.agents/skills/ai-dashboard/SKILL.md) that teaches Antigravity agents to sync available models, read your team configuration, and follow the priority-gated blueprint workflow.
+
+By default, workspace skills under `.agents/skills/` apply only inside this repository. To make the skill available from any project directory, symlink (or copy) it into `~/.gemini/config/skills/`:
+
+```bash
+mkdir -p ~/.gemini/config/skills
+ln -s /path/to/ai-dashboard/.agents/skills/ai-dashboard ~/.gemini/config/skills/ai-dashboard
+```
+
+### 3. Start a session from another project directory
+
+1. Ensure the dashboard is running locally (`./gradlew quarkusDev` or `quarkus-run.jar`) and open `http://127.0.0.1:8080`.
+2. Start Antigravity inside your target repository and choose either kickoff style:
+   - **Browser-first**: Create a project and draft blueprint in the browser UI, select your **Orchestrator**, **Coder**, and **Reviewer** models, click **Copy Orchestrator brief**, and paste the brief into Antigravity.
+   - **Harness-first**: Ask Antigravity to use the `ai-dashboard` skill to sync available models, create a project and draft blueprint for your repository, and break the blueprint into prioritized tasks.
+3. Inspect the proposed tasks in the browser UI, click **Approve & start blueprint**, and reply `go` in your Antigravity session. Because the dashboard acts as a passive MCP control plane, it unlocks task claiming when you approve a blueprint, while your harness session starts executing once you tell it to proceed.
+4. Monitor live coding progress, review submissions, and priority-tier unlocks over Server-Sent Events. To run distinct **Coder** and **Reviewer** models simultaneously in Antigravity, start a `/swarm` session with model-pinned workers (or let the Orchestrator invoke `agy --model <model-id> -p` for each role).
+
 ### Standard agent workflow
 
-1. Call `get_team_config` with `planId` (or `projectId`) to discover the user-selected **Orchestrator**, **Coder**, and **Reviewer** models.
-2. As the **Orchestrator** model, call `create_task` to break the overview plan into prioritized tasks (`P0`..`P(N-1)`).
-3. As an authorized **Coder** model, call `claim_next_task` with `role: "CODER"`, report updates with `report_task_progress`, and hand off completed work with `submit_for_review`.
-4. As an authorized **Reviewer** model, call `claim_next_task` with `role: "REVIEWER"`, then call `approve_task` to complete the task (unlocking lower priority tiers when the active tier finishes) or `request_changes` to return it to `TODO`.
+1. Discover available harness models (in Antigravity, run `agy models`) and call `sync_available_models` with `harnessName: "Antigravity"`, the parsed `models`, and `replaceCatalog: true` so the browser's **Orchestrator**, **Coder**, and **Reviewer** selectors show only the models your harness can actually run.
+2. Call `get_team_config` with `blueprintId` (or `projectId`) to discover the user-selected **Orchestrator**, **Coder**, and **Reviewer** models.
+3. As the **Orchestrator** model, call `create_task` to break the blueprint into prioritized tasks (`P0`..`P(N-1)`). New blueprints start in `DRAFT` until you click **Approve & start blueprint** in the UI.
+4. As an authorized **Coder** model, call `claim_next_task` with `role: "CODER"`, read any human guidance via `get_task_events`, report updates with `report_task_progress`, and hand off completed work with `submit_for_review` (including structured evidence).
+5. As an authorized **Reviewer** model, call `claim_next_task` with `role: "REVIEWER"`, then call `approve_task` to complete the task (unlocking lower priority tiers when the active tier finishes) or `request_changes` to return it to `TODO`.
 
 ### Available MCP tools
 
 | Tool name | Purpose |
 | --- | --- |
 | `list_models` | List enabled models in the local model catalog. |
-| `list_projects` | List all projects with default plan IDs, team configs, active priority tiers, and completion percentages. |
-| `create_project` | Create a project, its project-level model team, and its default overview plan. |
-| `get_team_config` | Return the effective Orchestrator, Coder, and Reviewer models for a plan or project. |
-| `list_plans` | List all overview plans belonging to a project. |
-| `create_plan` | Create an additional overview plan with configurable priority levels and optional team overrides. |
-| `get_plan` | Return the full overview plan snapshot, effective team config, active priority tier, and grouped priority lanes. |
+| `sync_available_models` | Upsert the models available in a connecting harness (such as `agy models` in Antigravity) into the local catalog, optionally hiding placeholder models (`replaceCatalog: true`), and push a live UI update. |
+| `list_projects` | List all projects with default blueprint IDs, team configs, active priority tiers, and completion percentages. |
+| `create_project` | Create a project, its project-level model team, and its default blueprint. |
+| `get_team_config` | Return the effective Orchestrator, Coder, and Reviewer models for a blueprint or project. |
+| `get_model_telemetry` | Return per-model Coder and Reviewer performance metrics (coded count, first-pass approval %, change requests, blocks). |
+| `list_blueprints` | List all blueprints belonging to a project. |
+| `create_blueprint` | Create an additional blueprint with configurable priority levels and optional team overrides. |
+| `get_blueprint` | Return the full blueprint snapshot, effective team config, active priority tier, attention alerts, and grouped priority lanes. |
 | `create_task` | Create a prioritized task as the Orchestrator (preempting lower-priority `IN_PROGRESS` tasks to `BLOCKED`). |
+| `update_task` | Update a task's title, description, or priority tier as the Orchestrator (applying preemption or tier-unlock rules). |
 | `claim_next_task` | Atomically claim the next eligible `TODO` (`CODER`) or unassigned `IN_REVIEW` (`REVIEWER`) task in the active tier. |
 | `start_task` | Start a specific `TODO` task as a configured `CODER` model if the priority gate is open. |
 | `report_task_progress` | Record incremental progress (`0`–`100`) and a status note on an `IN_PROGRESS` task. |
-| `submit_for_review` | Move an `IN_PROGRESS` task to `IN_REVIEW` for a configured `REVIEWER` model. |
+| `submit_for_review` | Move an `IN_PROGRESS` task to `IN_REVIEW` with optional structured evidence (`branchOrCommit`, `changedFiles`, `testCommand`, `testSummary`, `diffSummary`). |
 | `approve_task` | Approve an `IN_REVIEW` task as a configured `REVIEWER` model, unlocking the next tier and returning preempted tasks to `TODO`. |
 | `request_changes` | Return an `IN_REVIEW` task to `TODO` with feedback while keeping lower priority tiers locked. |
 | `block_task` | Mark a task as manually `BLOCKED` with an explanation. |

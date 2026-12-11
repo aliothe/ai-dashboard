@@ -2,13 +2,14 @@ package com.aidashboard.domain;
 
 import java.time.Instant;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * Represents an immutable audit trail entry recorded when an agent or user acts on a task.
  *
  * <p>Thread safety: Immutable value object.</p>
  *
- * @param id unique event identifier
+ * @param id unique UUID event identifier
  * @param taskId owning task identifier
  * @param agentId identifier of the agent or human actor
  * @param agentRole role under which the actor performed the action (for example, {@code "CODER"}, {@code "HUMAN"})
@@ -20,8 +21,8 @@ import java.util.Objects;
  * @param createdAt event timestamp in UTC
  */
 public record TaskEvent(
-        String id,
-        String taskId,
+        UUID id,
+        TaskId taskId,
         String agentId,
         String agentRole,
         String modelId,

@@ -36,16 +36,17 @@ public final class UiRequests
     }
 
     /**
-     * Request to create a project with its project-level model team and default overview plan.
+     * Request to create a project with its project-level model team and default blueprint.
      *
      * @param name project name
      * @param description optional project description
      * @param orchestratorModelId single orchestrator model ID
      * @param coderModelIds one or more coder model IDs
      * @param reviewerModelIds one or more reviewer model IDs
-     * @param initialPlanTitle optional title for the default overview plan
-     * @param initialPlanSummary optional Markdown summary for the default overview plan
+     * @param initialBlueprintTitle optional title for the default blueprint
+     * @param initialBlueprintSummary optional Markdown summary for the default blueprint
      * @param priorityLevels optional priority tier count (1..10, default 3)
+     * @param startImmediately optional flag to start the default blueprint immediately as {@code ACTIVE}
      */
     public record CreateProjectRequest(
             String name,
@@ -53,18 +54,19 @@ public final class UiRequests
             String orchestratorModelId,
             List<String> coderModelIds,
             List<String> reviewerModelIds,
-            String initialPlanTitle,
-            String initialPlanSummary,
-            Integer priorityLevels )
+            String initialBlueprintTitle,
+            String initialBlueprintSummary,
+            Integer priorityLevels,
+            Boolean startImmediately )
     {
     }
 
     /**
-     * Request to replace a project team or configure optional per-plan overrides.
+     * Request to replace a project team or configure optional per-blueprint overrides.
      *
-     * @param orchestratorModelId orchestrator model ID (optional on plan override)
-     * @param coderModelIds coder model IDs (optional on plan override)
-     * @param reviewerModelIds reviewer model IDs (optional on plan override)
+     * @param orchestratorModelId orchestrator model ID (optional on blueprint override)
+     * @param coderModelIds coder model IDs (optional on blueprint override)
+     * @param reviewerModelIds reviewer model IDs (optional on blueprint override)
      */
     public record TeamConfigRequest(
             String orchestratorModelId,
@@ -74,34 +76,36 @@ public final class UiRequests
     }
 
     /**
-     * Request to create an additional overview plan under an existing project.
+     * Request to create an additional blueprint under an existing project.
      *
-     * @param title plan title
+     * @param title blueprint title
      * @param summaryMarkdown optional Markdown summary
      * @param priorityLevels optional priority level count (1..10, default 3)
      * @param orchestratorOverride optional orchestrator override
      * @param coderOverrides optional coder overrides
      * @param reviewerOverrides optional reviewer overrides
+     * @param startImmediately optional flag to start immediately as {@code ACTIVE}
      */
-    public record CreatePlanRequest(
+    public record CreateBlueprintRequest(
             String title,
             String summaryMarkdown,
             Integer priorityLevels,
             String orchestratorOverride,
             List<String> coderOverrides,
-            List<String> reviewerOverrides )
+            List<String> reviewerOverrides,
+            Boolean startImmediately )
     {
     }
 
     /**
-     * Request to update an existing overview plan.
+     * Request to update an existing blueprint.
      *
      * @param title optional new title
      * @param summaryMarkdown optional new summary Markdown
-     * @param status optional new status ({@code ACTIVE}, {@code COMPLETED}, {@code ARCHIVED})
+     * @param status optional new status ({@code DRAFT}, {@code ACTIVE}, {@code PAUSED}, {@code COMPLETED}, {@code ARCHIVED})
      * @param priorityLevels optional new priority level count (1..10)
      */
-    public record UpdatePlanRequest(
+    public record UpdateBlueprintRequest(
             String title,
             String summaryMarkdown,
             String status,
@@ -117,6 +121,26 @@ public final class UiRequests
      * @param priority priority label ({@code P0..P(N-1)}) or zero-based rank
      */
     public record CreateTaskRequest( String title, String description, String priority )
+    {
+    }
+
+    /**
+     * Request to edit a task's title, description, or priority tier from the browser UI.
+     *
+     * @param title optional new title
+     * @param description optional new description
+     * @param priority optional new priority label ({@code P0..P(N-1)}) or rank
+     */
+    public record UpdateTaskRequest( String title, String description, String priority )
+    {
+    }
+
+    /**
+     * Request carrying a single text note/comment/reason for human intervention actions.
+     *
+     * @param note human comment, guidance, feedback, or reason
+     */
+    public record NoteRequest( String note )
     {
     }
 

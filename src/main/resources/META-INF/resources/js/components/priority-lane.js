@@ -8,10 +8,17 @@ class PriorityLane extends HTMLElement {
     super();
     this.attachShadow({ mode: 'open' });
     this._tier = null;
+    this._taskHealth = {};
   }
 
-  set data(tier) {
-    this._tier = tier;
+  set data(payload) {
+    if (payload && payload.tier) {
+      this._tier = payload.tier;
+      this._taskHealth = payload.taskHealth || {};
+    } else {
+      this._tier = payload;
+      this._taskHealth = {};
+    }
     this.render();
   }
 
@@ -152,7 +159,7 @@ class PriorityLane extends HTMLElement {
     const cardsContainer = this.shadowRoot.getElementById('cards');
     for (const task of tier.tasks) {
       const card = document.createElement('task-card');
-      card.data = { task, locked: tier.locked };
+      card.data = { task, locked: tier.locked, health: this._taskHealth[task.id] || null };
       cardsContainer.appendChild(card);
     }
 

@@ -1,6 +1,7 @@
 package com.aidashboard.persistence;
 
 import com.aidashboard.domain.Project;
+import com.aidashboard.domain.ProjectId;
 import com.aidashboard.domain.ProjectStatus;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -59,14 +60,14 @@ public final class JdbcProjectStore implements ProjectStore
     }
 
     @Override
-    public Optional<Project> findById( final String projectId )
+    public Optional<Project> findById( final ProjectId projectId )
     {
         Objects.requireNonNull( projectId, "projectId must not be null" );
         final String sql = "SELECT id, name, description, status, created_at, updated_at FROM project WHERE id = ?";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
-            stmt.setString( 1, projectId );
+            stmt.setString( 1, projectId.toString() );
             try( ResultSet rs = stmt.executeQuery() )
             {
                 if( rs.next() )
@@ -91,7 +92,7 @@ public final class JdbcProjectStore implements ProjectStore
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
-            stmt.setString( 1, project.id() );
+            stmt.setString( 1, project.id().toString() );
             stmt.setString( 2, project.name() );
             stmt.setString( 3, project.description() );
             stmt.setString( 4, project.status().name() );
@@ -117,7 +118,7 @@ public final class JdbcProjectStore implements ProjectStore
             stmt.setString( 2, project.description() );
             stmt.setString( 3, project.status().name() );
             stmt.setString( 4, project.updatedAt().toString() );
-            stmt.setString( 5, project.id() );
+            stmt.setString( 5, project.id().toString() );
             return stmt.executeUpdate() > 0;
         }
         catch( final SQLException e )
@@ -129,7 +130,7 @@ public final class JdbcProjectStore implements ProjectStore
     private static Project mapRow( final ResultSet rs ) throws SQLException
     {
         return new Project(
-                rs.getString( "id" ),
+                ProjectId.parse( rs.getString( "id" ) ),
                 rs.getString( "name" ),
                 rs.getString( "description" ),
                 ProjectStatus.valueOf( rs.getString( "status" ) ),

@@ -7,8 +7,8 @@ You can use this plan to build a local-first AI agent progress dashboard and con
 The dashboard enforces a strict top-down hierarchy, role-based review workflow, and priority gate:
 
 1. **Projects** sit at the top level, group related workstreams, and define the default **Team configuration** (1 **Orchestrator** model, 1+ **Coder** models, and 1+ **Reviewer** models).
-2. **Overview plans** belong to a project and capture the plan goal, architectural summary, priority level count, and optional team overrides. Creating a project automatically creates a default overview plan so simple projects feel 1:1 while still allowing additional plans under the same project.
-3. **Tasks** belong to an overview plan and are grouped by priority tier (`P0` through `P(N-1)`). Each overview plan defines its own number of priority levels (defaulting to `3`: `P0`, `P1`, and `P2`, configurable between `1` and `10`). The backend enforces strict tier gating so no lower-priority task can start, claim review, or complete until every higher-priority task in the same plan is coded, reviewed, and reaches a terminal state (`DONE` or `CANCELLED`).
+2. **Blueprints** belong to a project and capture the goal, architectural summary, priority level count, and optional team overrides. Creating a project automatically creates a default blueprint so simple projects feel 1:1 while still allowing additional blueprints under the same project.
+3. **Tasks** belong to a blueprint and are grouped by priority tier (`P0` through `P(N-1)`). Each blueprint defines its own number of priority levels (defaulting to `3`: `P0`, `P1`, and `P2`, configurable between `1` and `10`). The backend enforces strict tier gating so no lower-priority task can start, claim review, or complete until every higher-priority task in the same blueprint is coded, reviewed, and reaches a terminal state (`DONE` or `CANCELLED`).
 
 ## System architecture
 
@@ -52,10 +52,10 @@ flowchart LR
 ```mermaid
 erDiagram
     MODEL_CATALOG ||--o{ TEAM_ASSIGNMENT : selected_in
-    PROJECT ||--o{ OVERVIEW_PLAN : contains
+    PROJECT ||--o{ BLUEPRINT : contains
     PROJECT ||--o{ TEAM_ASSIGNMENT : configures_default
-    OVERVIEW_PLAN ||--o{ TEAM_ASSIGNMENT : optionally_overrides
-    OVERVIEW_PLAN ||--o{ TASK : breaks_down_into
+    BLUEPRINT ||--o{ TEAM_ASSIGNMENT : optionally_overrides
+    BLUEPRINT ||--o{ TASK : breaks_down_into
     TASK ||--o{ TASK_EVENT : records
 
     MODEL_CATALOG {
@@ -84,7 +84,7 @@ erDiagram
         text updated_at
     }
 
-    OVERVIEW_PLAN {
+    BLUEPRINT {
         text id PK
         text project_id FK
         text title
@@ -98,7 +98,7 @@ erDiagram
 
     TASK {
         text id PK
-        text plan_id FK
+        text blueprint_id FK
         text title
         text description
         int priority_rank
@@ -136,22 +136,22 @@ erDiagram
 To let you choose models cleanly without hardcoding vendor lists in Java:
 
 - **`MODEL_CATALOG`**: Stores available model entries (`id`, `displayName`, `provider`, `enabled`). You can seed common local and cloud models via `application.properties` or migration defaults, and add or disable models directly from the **Models** settings panel in the browser UI.
-- **`TEAM_ASSIGNMENT`**: Stores model-to-role assignments scoped to either `PROJECT` (default team for all plans in that project) or `PLAN` (optional override for a specific overview plan):
+- **`TEAM_ASSIGNMENT`**: Stores model-to-role assignments scoped to either `PROJECT` (default team for all blueprints in that project) or `BLUEPRINT` (optional override for a specific blueprint):
   - `ORCHESTRATOR`: Exactly `1` model per effective team configuration.
   - `CODER`: `1` or more models eligible to claim `TODO` tasks and submit work for review.
   - `REVIEWER`: `1` or more models eligible to claim `IN_REVIEW` tasks and approve or request changes.
-- **Effective team resolution (`TeamConfig`)**: When a plan has one or more `PLAN`-scoped assignments for a role, those assignments override the project's assignments for that role; otherwise, the plan inherits the `PROJECT`-scoped assignments.
+- **Effective team resolution (`TeamConfig`)**: When a blueprint has one or more `BLUEPRINT`-scoped assignments for a role, those assignments override the project's assignments for that role; otherwise, the blueprint inherits the `PROJECT`-scoped assignments.
 
 ### Key domain types
 
 To enforce immutability and type safety, define domain models as Java `record` types and closed `enum` types:
 
-- `Priority`: Immutable value `record Priority(int rank)` with static factory methods (`Priority.ofRank(int rank)` and `Priority.parse(String label)` for `"P0"`, `"P1"`, etc.) and a `label()` method returning `"P" + rank`. Lower integer values represent higher priority (`0` = highest). Each `OverviewPlan` stores `priorityLevels` (default `3`, valid range `1` to `10`, default configurable via `dashboard.default-priority-levels=3`), and task creation validates `0 <= rank < plan.priorityLevels()`. Reducing `priorityLevels` on an existing plan is rejected if any task exists in a removed tier (`priority_rank >= newPriorityLevels`).
+- `Priority`: Immutable value `record Priority(int rank)` with static factory methods (`Priority.ofRank(int rank)` and `Priority.parse(String label)` for `"P0"`, `"P1"`, etc.) and a `label()` method returning `"P" + rank`. Lower integer values represent higher priority (`0` = highest). Each `Blueprint` stores `priorityLevels` (default `3`, valid range `1` to `10`, default configurable via `dashboard.default-priority-levels=3`), and task creation validates `0 <= rank < blueprint.priorityLevels()`. Reducing `priorityLevels` on an existing blueprint is rejected if any task exists in a removed tier (`priority_rank >= newPriorityLevels`).
 - `AgentRole`: Enum with values `ORCHESTRATOR`, `CODER`, and `REVIEWER`.
 - `TaskStatus`: Enum with states `TODO`, `IN_PROGRESS`, `IN_REVIEW`, `BLOCKED`, `DONE`, and `CANCELLED`.
 - `BlockedReason`: Enum with values `NONE`, `PREEMPTED_BY_HIGHER_PRIORITY`, and `MANUAL`. Distinguishing preemption from manual blockers ensures automatic unblocking never clears a manually reported blocker.
-- `ModelDefinition`, `TeamConfig`, `Project`, `OverviewPlan`, `Task`, and `TaskEvent`: Immutable `record` classes with compact constructors validating non-null fields, unmodifiable collections (`List.copyOf` / `Set.copyOf`), and `progressPercent` bounds (`0` to `100`).
-- `PlanSnapshot`: Read-only snapshot exposing the plan metadata, effective `TeamConfig`, computed `activePriorityTier`, completion percentage, task groups by priority, and per-tier lock metadata.
+- `ModelDefinition`, `TeamConfig`, `Project`, `Blueprint`, `Task`, and `TaskEvent`: Immutable `record` classes with compact constructors validating non-null fields, unmodifiable collections (`List.copyOf` / `Set.copyOf`), and `progressPercent` bounds (`0` to `100`).
+- `BlueprintSnapshot`: Read-only snapshot exposing the blueprint metadata, effective `TeamConfig`, computed `activePriorityTier`, completion percentage, task groups by priority, and per-tier lock metadata.
 
 ### SQLite configuration
 
@@ -186,14 +186,14 @@ stateDiagram-v2
 
 - **Terminal states**: `DONE` and `CANCELLED`.
 - **Non-terminal states**: `TODO`, `IN_PROGRESS`, `IN_REVIEW`, and `BLOCKED`.
-- **Active priority tier**: For a given `plan_id`, the active tier is `MIN(priority_rank)` across all tasks in non-terminal states. Because `IN_REVIEW` is non-terminal, lower-priority tasks stay locked until every higher-priority task is both coded and approved by a configured reviewer.
+- **Active priority tier**: For a given `blueprint_id`, the active tier is `MIN(priority_rank)` across all tasks in non-terminal states. Because `IN_REVIEW` is non-terminal, lower-priority tasks stay locked until every higher-priority task is both coded and approved by a configured reviewer.
 
 ### Enforcement and preemption rules
 
-1. **Role and model verification**: Before any agent claims, starts, submits, reviews, or approves a task, the service resolves the plan's effective `TeamConfig` and verifies that `modelId` is configured for the requested `AgentRole` (`ORCHESTRATOR`, `CODER`, or `REVIEWER`). Unauthorized model/role combinations fail with `UnauthorizedModelRoleException` listing the allowed models for that role.
-2. **Priority gate check**: Before a `CODER` transitions a task `T` from `TODO` to `IN_PROGRESS`, or before a `REVIEWER` claims or approves an `IN_REVIEW` task `T`, the service verifies no non-terminal task exists in `T.planId()` with `priority_rank < T.priorityRank()`.
+1. **Role and model verification**: Before any agent claims, starts, submits, reviews, or approves a task, the service resolves the blueprint's effective `TeamConfig` and verifies that `modelId` is configured for the requested `AgentRole` (`ORCHESTRATOR`, `CODER`, or `REVIEWER`). Unauthorized model/role combinations fail with `UnauthorizedModelRoleException` listing the allowed models for that role.
+2. **Priority gate check**: Before a `CODER` transitions a task `T` from `TODO` to `IN_PROGRESS`, or before a `REVIEWER` claims or approves an `IN_REVIEW` task `T`, the service verifies no non-terminal task exists in `T.blueprintId()` with `priority_rank < T.priorityRank()`.
    - If higher-priority tasks remain non-terminal, the service throws `PriorityGateBlockedException` listing the blocking `taskId`, `title`, `priority`, and `status` values.
-3. **Atomic role-aware claiming (`claim_next_task`)**: Inside `BEGIN IMMEDIATE`, `claim_next_task(planId, agentId, role, modelId)` validates `(role, modelId)` against the effective `TeamConfig`, finds the active priority tier, and:
+3. **Atomic role-aware claiming (`claim_next_task`)**: Inside `BEGIN IMMEDIATE`, `claim_next_task(blueprintId, agentId, role, modelId)` validates `(role, modelId)` against the effective `TeamConfig`, finds the active priority tier, and:
    - For `CODER`: Claims the oldest `TODO` task in the active tier, sets `coder_agent`, `coder_model_id`, and `status = IN_PROGRESS`, and logs a `CLAIMED_FOR_CODING` event.
    - For `REVIEWER`: Claims the oldest unassigned `IN_REVIEW` task in the active tier, sets `reviewer_agent` and `reviewer_model_id`, and logs a `CLAIMED_FOR_REVIEW` event.
    - If no matching task is available in the active tier, returns an explicit empty/wait result rather than handing out a lower-priority task.
@@ -220,14 +220,14 @@ Expose all agent operations through CDI beans annotated with `@Tool` using `io.q
 | MCP tool name | Parameters | Behavior |
 | --- | --- | --- |
 | `list_models` | None | Returns enabled models from `MODEL_CATALOG`. |
-| `list_projects` | None | Returns all projects with default plan IDs, active priority tiers, and completion percentages. |
-| `create_project` | `name`, `description`, `orchestratorModelId`, `coderModelIds`, `reviewerModelIds`, optional `initialPlanTitle`, optional `initialPlanSummary`, optional `priorityLevels` (default `3`) | Creates a project, its project-level `TeamConfig`, and its default overview plan in one transaction. |
-| `get_team_config` | `planId` (or `projectId`) | Returns the effective `Orchestrator`, `Coder`, and `Reviewer` model assignments so the external agent harness knows which models to launch or route to. |
-| `list_plans` | `projectId` | Returns all overview plans belonging to the project. |
-| `create_plan` | `projectId`, `title`, `summaryMarkdown`, optional `priorityLevels` (default `3`), optional team override fields | Adds an overview plan under an existing project with optional per-plan model overrides. |
-| `get_plan` | `planId` | Returns the overview plan, effective `TeamConfig`, `priorityLevels`, active priority tier, tasks grouped by priority, lock status, and blocking task details. |
-| `create_task` | `planId`, `agentId`, `modelId`, `title`, `description`, `priority` (`P0`..`P(N-1)`) | Validates priority against `plan.priorityLevels()` and creates the task. Automatically moves running lower-priority `IN_PROGRESS` tasks to `BLOCKED` (`PREEMPTED_BY_HIGHER_PRIORITY`). |
-| `claim_next_task` | `planId`, `agentId`, `role` (`CODER` or `REVIEWER`), `modelId` | Validates `(role, modelId)` against effective `TeamConfig` and atomically claims the next eligible `TODO` (for `CODER`) or `IN_REVIEW` (for `REVIEWER`) task in the active priority tier. |
+| `list_projects` | None | Returns all projects with default blueprint IDs, active priority tiers, and completion percentages. |
+| `create_project` | `name`, `description`, `orchestratorModelId`, `coderModelIds`, `reviewerModelIds`, optional `initialBlueprintTitle`, optional `initialBlueprintSummary`, optional `priorityLevels` (default `3`) | Creates a project, its project-level `TeamConfig`, and its default blueprint in one transaction. |
+| `get_team_config` | `blueprintId` (or `projectId`) | Returns the effective `Orchestrator`, `Coder`, and `Reviewer` model assignments so the external agent harness knows which models to launch or route to. |
+| `list_blueprints` | `projectId` | Returns all blueprints belonging to the project. |
+| `create_blueprint` | `projectId`, `title`, `summaryMarkdown`, optional `priorityLevels` (default `3`), optional team override fields | Adds a blueprint under an existing project with optional per-blueprint model overrides. |
+| `get_blueprint` | `blueprintId` | Returns the blueprint, effective `TeamConfig`, `priorityLevels`, active priority tier, tasks grouped by priority, lock status, and blocking task details. |
+| `create_task` | `blueprintId`, `agentId`, `modelId`, `title`, `description`, `priority` (`P0`..`P(N-1)`) | Validates priority against `blueprint.priorityLevels()` and creates the task. Automatically moves running lower-priority `IN_PROGRESS` tasks to `BLOCKED` (`PREEMPTED_BY_HIGHER_PRIORITY`). |
+| `claim_next_task` | `blueprintId`, `agentId`, `role` (`CODER` or `REVIEWER`), `modelId` | Validates `(role, modelId)` against effective `TeamConfig` and atomically claims the next eligible `TODO` (for `CODER`) or `IN_REVIEW` (for `REVIEWER`) task in the active priority tier. |
 | `start_task` | `taskId`, `agentId`, `modelId` | Transitions a specific `TODO` task to `IN_PROGRESS` for an authorized `CODER` model if the priority gate allows it. |
 | `report_task_progress` | `taskId`, `agentId`, `modelId`, `progressPercent`, `note` | Logs incremental coding progress (`0`–`100`) and appends a `TaskEvent`. Rejects progress on preempted/blocked tasks. |
 | `submit_for_review` | `taskId`, `agentId`, `modelId`, `summaryNote` | Moves an `IN_PROGRESS` task to `IN_REVIEW` so a configured `REVIEWER` model can claim and review it. |
@@ -243,16 +243,16 @@ To keep the Web Components UI simple without requiring the browser to speak MCP 
 
 - **Read and live stream**:
   - `GET /ui/api/models` — List available models in the catalog.
-  - `GET /ui/api/projects` — List projects with team summaries, plan summaries, and active priority tiers.
-  - `GET /ui/api/projects/{projectId}/plans` — List plans for a project.
-  - `GET /ui/api/plans/{planId}` — Full `PlanSnapshot` including effective `TeamConfig`, priority lanes, lock flags, and blocking tasks.
+  - `GET /ui/api/projects` — List projects with team summaries, blueprint summaries, and active priority tiers.
+  - `GET /ui/api/projects/{projectId}/blueprints` — List blueprints for a project.
+  - `GET /ui/api/blueprints/{blueprintId}` — Full `BlueprintSnapshot` including effective `TeamConfig`, priority lanes, lock flags, and blocking tasks.
   - `GET /ui/api/tasks/{taskId}/events` — Task activity timeline.
-  - `GET /ui/api/events` — Live SSE stream (`project.updated`, `team.updated`, `plan.updated`, `task.updated`, `task.progress`, `task.preempted`, `task.review_requested`, `tier.unlocked`).
+  - `GET /ui/api/events` — Live SSE stream (`project.updated`, `team.updated`, `blueprint.updated`, `task.updated`, `task.progress`, `task.preempted`, `task.review_requested`, `tier.unlocked`).
 - **Human controls from the browser**:
   - `POST /ui/api/models` and `PATCH /ui/api/models/{modelId}` — Add or enable/disable models in your local catalog.
   - `POST /ui/api/projects` and `PUT /ui/api/projects/{projectId}/team` — Create projects and choose the **Orchestrator** (single-select), **Coders** (multi-select), and **Reviewers** (multi-select).
-  - `POST /ui/api/projects/{projectId}/plans`, `PATCH /ui/api/plans/{planId}`, and `PUT /ui/api/plans/{planId}/team-override` — Create plans, choose priority level counts, and configure or clear optional per-plan model overrides.
-  - `POST /ui/api/plans/{planId}/tasks` and `PATCH /ui/api/tasks/{taskId}/status` — Insert urgent tasks, cancel tasks, or manually unblock tasks directly from the dashboard.
+  - `POST /ui/api/projects/{projectId}/blueprints`, `PATCH /ui/api/blueprints/{blueprintId}`, and `PUT /ui/api/blueprints/{blueprintId}/team-override` — Create blueprints, choose priority level counts, and configure or clear optional per-blueprint model overrides.
+  - `POST /ui/api/blueprints/{blueprintId}/tasks` and `PATCH /ui/api/tasks/{taskId}/action` — Insert urgent tasks, cancel tasks, or manually unblock tasks directly from the dashboard.
 
 ## Web components UI architecture
 
@@ -262,8 +262,8 @@ Serve the frontend from `src/main/resources/META-INF/resources/` using native ES
 
 - `<dashboard-app>`: Top-level shell managing client-side state, SSE connection lifecycle, connection indicator, **Models** catalog modal, and error toasts.
 - `<project-sidebar>`: Lists **Projects** with completion badges, active orchestrator pill, and a **New project** button.
-- `<team-config-panel>`: Lets you select **1 Orchestrator** (radio/dropdown), **1+ Coders** (multi-select chips), and **1+ Reviewers** (multi-select chips) from `MODEL_CATALOG`. Displays at the project level with an optional **Override for this plan** toggle (and **Reset to project defaults** button) inside each plan view.
-- `<plan-header>`: Displays the active **Overview plan** title, summary, configured priority level count, overall progress bar, effective team pills, and an **Active priority gate** indicator. When a project has only its default plan, this view renders directly with a subtle **Add plan** action; when multiple plans exist, a compact plan-switcher bar appears automatically.
+- `<team-config-panel>`: Lets you select **1 Orchestrator** (radio/dropdown), **1+ Coders** (multi-select chips), and **1+ Reviewers** (multi-select chips) from `MODEL_CATALOG`. Displays at the project level with an optional **Apply as override for this blueprint** action (and **Reset blueprint to project defaults** button) inside each blueprint view.
+- `<blueprint-header>`: Displays the active **Blueprint** title, summary, configured priority level count, overall progress bar, effective team pills, and an **Active priority gate** indicator. When a project has only its default blueprint, this view renders directly with a subtle **Add blueprint** action; when multiple blueprints exist, a compact blueprint-switcher bar appears automatically.
 - `<priority-lane>`: Dynamically renders one lane per configured priority tier (`P0` through `P(N-1)`, defaulting to 3 lanes: `P0`, `P1`, `P2`):
   - The active tier displays an **Unlocked** badge.
   - Lower tiers display a **Locked by P0** (or current active tier) badge with visually muted cards and tooltips citing the blocking tasks.

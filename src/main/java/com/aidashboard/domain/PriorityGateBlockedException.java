@@ -5,7 +5,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
- * Indicates that work on a lower-priority task is blocked until higher-priority tasks in the same plan finish.
+ * Indicates that work on a lower-priority task is blocked until higher-priority tasks in the same blueprint finish.
  *
  * <p>Thread safety: Immutable after construction.</p>
  */
@@ -13,8 +13,8 @@ public final class PriorityGateBlockedException extends RuntimeException
 {
     private static final long serialVersionUID = 1L;
 
-    private final String planId;
-    private final String requestedTaskId;
+    private final transient BlueprintId blueprintId;
+    private final transient TaskId requestedTaskId;
     private final transient Priority requestedPriority;
     private final transient Priority activePriority;
     private final transient List<BlockingTaskSummary> blockingTasks;
@@ -22,21 +22,21 @@ public final class PriorityGateBlockedException extends RuntimeException
     /**
      * Creates a priority-gate violation detailing the active tier and blocking tasks.
      *
-     * @param planId overview plan identifier; must not be {@code null}
+     * @param blueprintId blueprint identifier; must not be {@code null}
      * @param requestedTaskId task identifier that was blocked; must not be {@code null}
      * @param requestedPriority priority of the blocked task; must not be {@code null}
      * @param activePriority highest non-terminal priority currently open; must not be {@code null}
      * @param blockingTasks non-empty list of blocking higher-priority tasks; must not be {@code null}
      */
     public PriorityGateBlockedException(
-            final String planId,
-            final String requestedTaskId,
+            final BlueprintId blueprintId,
+            final TaskId requestedTaskId,
             final Priority requestedPriority,
             final Priority activePriority,
             final List<BlockingTaskSummary> blockingTasks )
     {
         super( buildMessage( requestedPriority, activePriority, blockingTasks ) );
-        this.planId = Objects.requireNonNull( planId, "planId must not be null" );
+        this.blueprintId = Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
         this.requestedTaskId = Objects.requireNonNull( requestedTaskId, "requestedTaskId must not be null" );
         this.requestedPriority = Objects.requireNonNull( requestedPriority, "requestedPriority must not be null" );
         this.activePriority = Objects.requireNonNull( activePriority, "activePriority must not be null" );
@@ -57,13 +57,13 @@ public final class PriorityGateBlockedException extends RuntimeException
     }
 
     /**
-     * Returns the overview plan identifier.
+     * Returns the blueprint identifier.
      *
-     * @return the plan ID
+     * @return the blueprint ID
      */
-    public String planId()
+    public BlueprintId blueprintId()
     {
-        return planId;
+        return blueprintId;
     }
 
     /**
@@ -71,7 +71,7 @@ public final class PriorityGateBlockedException extends RuntimeException
      *
      * @return the requested task ID
      */
-    public String requestedTaskId()
+    public TaskId requestedTaskId()
     {
         return requestedTaskId;
     }
@@ -87,7 +87,7 @@ public final class PriorityGateBlockedException extends RuntimeException
     }
 
     /**
-     * Returns the highest non-terminal priority currently active on the plan.
+     * Returns the highest non-terminal priority currently active on the blueprint.
      *
      * @return the active {@link Priority}
      */

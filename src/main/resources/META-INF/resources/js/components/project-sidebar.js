@@ -19,7 +19,7 @@ class ProjectSidebar extends HTMLElement {
 
   render() {
     const itemsHtml = this._projects.length === 0
-      ? `<div class="empty">No projects yet. Create one to configure your AI team and overview plan.</div>`
+      ? `<div class="empty">No projects yet. Create one to configure your AI team and blueprint.</div>`
       : this._projects.map((summary) => {
           const p = summary.project;
           const active = p.id === this._selectedProjectId ? 'selected' : '';

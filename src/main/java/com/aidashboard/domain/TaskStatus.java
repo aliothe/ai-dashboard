@@ -1,7 +1,7 @@
 package com.aidashboard.domain;
 
 /**
- * Represents the lifecycle state of a task within an overview plan.
+ * Represents the lifecycle state of a task within a blueprint.
  */
 public enum TaskStatus
 {
