@@ -3,17 +3,25 @@
  */
 
 async function request(path, options = {}) {
+  const { headers: customHeaders, ...restOptions } = options;
   const response = await fetch(path, {
+    ...restOptions,
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
-      ...(options.headers || {})
-    },
-    ...options
+      ...(customHeaders || {})
+    }
   });
 
   const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
+  let payload = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = { detail: text };
+    }
+  }
 
   if (!response.ok) {
     const message = payload?.detail || payload?.title || `Request failed (${response.status})`;

@@ -23,6 +23,7 @@ class DashboardApp extends HTMLElement {
     this._selectedTaskEvents = [];
     this._activity = [];
     this._harnessApprovals = [];
+    this._approvalBannerSignature = '';
     this._approvalSettings = { interactiveEnabled: true, connectedBrowsers: 0, sessionRules: [], csrfToken: '' };
     this._approvalTicker = null;
     this._sseConnected = false;
@@ -818,7 +819,10 @@ class DashboardApp extends HTMLElement {
       </header>
       <div class="workspace">
         <project-sidebar id="sidebar"></project-sidebar>
-        <main id="main"></main>
+        <main id="main">
+          <div id="approval-banner-root"></div>
+          <div id="main-content" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </main>
         <activity-feed id="feed"></activity-feed>
       </div>
       <task-detail-drawer id="drawer"></task-detail-drawer>
@@ -889,10 +893,33 @@ class DashboardApp extends HTMLElement {
     if (feed) {
       feed.items = this._activity;
     }
+    this.syncApprovalBanner();
     this.syncMain();
     this.syncDrawer();
     this.syncDocumentTitle();
     this.syncApprovalTicker();
+  }
+
+  syncApprovalBanner() {
+    const root = this.shadowRoot.getElementById('approval-banner-root');
+    if (!root) {
+      return;
+    }
+    const signature = JSON.stringify((this._harnessApprovals || []).map((item) => [
+      item.toolCallId,
+      item.interactive,
+      item.toolName,
+      item.target
+    ]));
+    if (signature === this._approvalBannerSignature) {
+      return;
+    }
+    this._approvalBannerSignature = signature;
+    root.innerHTML = '';
+    const banner = this._buildHarnessApprovalBanner();
+    if (banner) {
+      root.appendChild(banner);
+    }
   }
 
   syncDocumentTitle() {
@@ -937,10 +964,12 @@ class DashboardApp extends HTMLElement {
       const isFileEdit = ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'].includes(item.toolName);
       const isQuestion = item.toolName === 'ask_question';
       const label = isQuestion
-        ? 'Question awaiting your answer'
-        : isFileEdit
-          ? 'File edit awaiting approval'
-          : 'Command / tool awaiting approval';
+        ? 'Question awaiting your answer in terminal'
+        : !item.interactive
+          ? 'Timed out or deferred — approve in terminal'
+          : isFileEdit
+            ? 'File edit awaiting approval'
+            : 'Command / tool awaiting approval';
       const workspaceName = item.workspacePath ? item.workspacePath.split('/').filter(Boolean).pop() : '';
       const actionsHtml = item.interactive
         ? `<div class="harness-actions">
@@ -1004,33 +1033,23 @@ class DashboardApp extends HTMLElement {
   }
 
   syncMain() {
-    const main = this.shadowRoot.getElementById('main');
+    const main = this.shadowRoot.getElementById('main-content');
     if (!main) {
       return;
     }
     if (!this._snapshot) {
-      main.innerHTML = '';
-      const approvalBanner = this._buildHarnessApprovalBanner();
-      if (approvalBanner) {
-        main.appendChild(approvalBanner);
-      }
-      const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.innerHTML = `
+      main.innerHTML = `
+        <div class="empty-state">
           <h2>Welcome to your local AI dashboard</h2>
           <p>Create a project to select your Orchestrator, Coder, and Reviewer models, configure priority levels, and connect MCP agents.</p>
           <button class="btn-primary" id="empty-new-project">Create first project</button>
+        </div>
       `;
-      empty.querySelector('#empty-new-project')?.addEventListener('click', () => this.openModal('new-project'));
-      main.appendChild(empty);
+      main.querySelector('#empty-new-project')?.addEventListener('click', () => this.openModal('new-project'));
       return;
     }
 
     main.innerHTML = '';
-    const approvalBanner = this._buildHarnessApprovalBanner();
-    if (approvalBanner) {
-      main.appendChild(approvalBanner);
-    }
     const blueprintHeader = document.createElement('blueprint-header');
     blueprintHeader.data = { snapshot: this._snapshot, blueprints: this._blueprints };
     main.appendChild(blueprintHeader);
