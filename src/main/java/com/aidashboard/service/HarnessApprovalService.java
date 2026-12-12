@@ -6,6 +6,7 @@ import com.aidashboard.domain.HarnessApprovalDecision;
 import com.aidashboard.domain.HarnessApprovalSettings;
 import com.aidashboard.domain.PendingToolApproval;
 import com.aidashboard.domain.WorkspaceToolRule;
+import io.smallrye.mutiny.Uni;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -25,11 +26,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -125,11 +124,12 @@ public final class HarnessApprovalService
     }
 
     /**
-     * Waits for an interactive Web UI Allow/Deny/Ask decision for a {@code PreToolUse} hook.
+     * Asynchronously waits for an interactive Web UI Allow/Deny/Ask decision for a {@code PreToolUse} hook.
      *
      * <p>Immediately falls back to {@link HarnessApprovalDecision#ASK} (and tracks passively) when interactive mode is
      * disabled or no browser SSE subscriber is connected. Immediately returns {@link HarnessApprovalDecision#ALLOW}
-     * when a matching ephemeral workspace+tool session rule exists.</p>
+     * when a matching ephemeral workspace+tool session rule exists. Automatically demotes the approval to passive
+     * terminal-handling mode if the HTTP client disconnects (for example, if the harness kills a timed-out hook).</p>
      *
      * @param toolCallId unique tool call identifier
      * @param conversationId harness conversation identifier
@@ -138,9 +138,9 @@ public final class HarnessApprovalService
      * @param workspacePath workspace directory path
      * @param modelName model identifier
      * @param waitTimeout maximum time to wait for a browser decision before falling back to terminal
-     * @return {@link ApprovalResolution} for the Antigravity hook
+     * @return reactive {@link Uni} resolving to {@link ApprovalResolution}
      */
-    public ApprovalResolution waitForDecision(
+    public Uni<ApprovalResolution> waitForDecisionAsync(
             final String toolCallId,
             final String conversationId,
             final String toolName,
@@ -157,15 +157,15 @@ public final class HarnessApprovalService
         if( !interactiveEnabled.get() || eventPublisher.activeSubscriberCount() <= 0 )
         {
             recordToolStart( toolCallId, conversationId, toolName, target, workspacePath, modelName );
-            return ApprovalResolution.of( HarnessApprovalDecision.ASK, "" );
+            return Uni.createFrom().item( ApprovalResolution.of( HarnessApprovalDecision.ASK, "" ) );
         }
 
         if( !candidate.workspacePath().isEmpty()
                 && sessionRules.contains( new WorkspaceToolRule( candidate.workspacePath(), candidate.toolName() ) ) )
         {
-            return ApprovalResolution.of(
+            return Uni.createFrom().item( ApprovalResolution.of(
                     HarnessApprovalDecision.ALLOW,
-                    "Auto-allowed by dashboard session rule for " + candidate.toolName() );
+                    "Auto-allowed by dashboard session rule for " + candidate.toolName() ) );
         }
 
         final CompletableFuture<ApprovalResolution> waiter = new CompletableFuture<>();
@@ -176,23 +176,45 @@ public final class HarnessApprovalService
         final long clampedSeconds = waitTimeout == null
                 ? 120L
                 : Math.max( MIN_WAIT_SECONDS, Math.min( MAX_WAIT_SECONDS, waitTimeout.toSeconds() ) );
-        try
+        return Uni.createFrom().completionStage( () -> waiter )
+                .ifNoItem().after( Duration.ofSeconds( clampedSeconds ) )
+                .recoverWithItem( () -> onWaitTimeout( candidate, waiter ) )
+                .onCancellation().invoke( () -> onWaitCancelled( candidate, waiter ) );
+    }
+
+    /**
+     * Blocking convenience wrapper around {@link #waitForDecisionAsync} for synchronous callers and unit tests.
+     *
+     * @param toolCallId unique tool call identifier
+     * @param conversationId harness conversation identifier
+     * @param toolName tool name
+     * @param target file path or command snippet
+     * @param workspacePath workspace directory path
+     * @param modelName model identifier
+     * @param waitTimeout maximum time to wait for a browser decision before falling back to terminal
+     * @return {@link ApprovalResolution}
+     */
+    public ApprovalResolution waitForDecision(
+            final String toolCallId,
+            final String conversationId,
+            final String toolName,
+            final String target,
+            final String workspacePath,
+            final String modelName,
+            final Duration waitTimeout )
+    {
+        return waitForDecisionAsync(
+                toolCallId, conversationId, toolName, target, workspacePath, modelName, waitTimeout )
+                .await().indefinitely();
+    }
+
+    private ApprovalResolution onWaitTimeout(
+            final PendingToolApproval candidate,
+            final CompletableFuture<ApprovalResolution> waiter )
+    {
+        if( waitersByToolCallId.remove( candidate.toolCallId(), waiter ) )
         {
-            return waiter.get( clampedSeconds, TimeUnit.SECONDS );
-        }
-        catch( final TimeoutException e )
-        {
-            waitersByToolCallId.remove( candidate.toolCallId(), waiter );
-            final PendingToolApproval passive = new PendingToolApproval(
-                    candidate.toolCallId(),
-                    candidate.conversationId(),
-                    candidate.toolName(),
-                    candidate.target(),
-                    candidate.workspacePath(),
-                    candidate.modelName(),
-                    candidate.startedAt(),
-                    false );
-            pendingByToolCallId.put( candidate.toolCallId(), new TrackedApproval( passive, true ) );
+            demoteToPassive( candidate );
             eventPublisher.publish( DashboardEvent.of(
                     "harness.approval_pending",
                     null,
@@ -200,23 +222,41 @@ public final class HarnessApprovalService
                     null,
                     "Dashboard wait timed out for " + candidate.toolName() + "; falling back to terminal",
                     clock.instant() ) );
-            return ApprovalResolution.of(
-                    HarnessApprovalDecision.ASK,
-                    "Timed out waiting in dashboard; handling in terminal" );
         }
-        catch( final InterruptedException e )
+        return ApprovalResolution.of(
+                HarnessApprovalDecision.ASK,
+                "Timed out waiting in dashboard; handling in terminal" );
+    }
+
+    private void onWaitCancelled(
+            final PendingToolApproval candidate,
+            final CompletableFuture<ApprovalResolution> waiter )
+    {
+        if( waitersByToolCallId.remove( candidate.toolCallId(), waiter ) )
         {
-            Thread.currentThread().interrupt();
-            waitersByToolCallId.remove( candidate.toolCallId(), waiter );
-            pendingByToolCallId.remove( candidate.toolCallId() );
-            return ApprovalResolution.of( HarnessApprovalDecision.ASK, "" );
+            demoteToPassive( candidate );
+            eventPublisher.publish( DashboardEvent.of(
+                    "harness.approval_pending",
+                    null,
+                    null,
+                    null,
+                    "Harness hook disconnected for " + candidate.toolName() + "; approve in terminal",
+                    clock.instant() ) );
         }
-        catch( final ExecutionException e )
-        {
-            waitersByToolCallId.remove( candidate.toolCallId(), waiter );
-            pendingByToolCallId.remove( candidate.toolCallId() );
-            return ApprovalResolution.of( HarnessApprovalDecision.ASK, "" );
-        }
+    }
+
+    private void demoteToPassive( final PendingToolApproval candidate )
+    {
+        final PendingToolApproval passive = new PendingToolApproval(
+                candidate.toolCallId(),
+                candidate.conversationId(),
+                candidate.toolName(),
+                candidate.target(),
+                candidate.workspacePath(),
+                candidate.modelName(),
+                candidate.startedAt(),
+                false );
+        pendingByToolCallId.put( candidate.toolCallId(), new TrackedApproval( passive, true ) );
     }
 
     /**
@@ -241,12 +281,12 @@ public final class HarnessApprovalService
             return false;
         }
         final String cleanId = toolCallId.trim();
-        final TrackedApproval tracked = pendingByToolCallId.remove( cleanId );
         final CompletableFuture<ApprovalResolution> waiter = waitersByToolCallId.remove( cleanId );
-        if( tracked == null && waiter == null )
+        if( waiter == null )
         {
             return false;
         }
+        final TrackedApproval tracked = pendingByToolCallId.remove( cleanId );
 
         final String cleanReason = ( reason == null || reason.isBlank() )
                 ? defaultReason( decision )

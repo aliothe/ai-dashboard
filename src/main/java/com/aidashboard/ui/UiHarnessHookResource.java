@@ -5,7 +5,7 @@ import com.aidashboard.domain.HarnessApprovalDecision;
 import com.aidashboard.domain.HarnessApprovalSettings;
 import com.aidashboard.domain.PendingToolApproval;
 import com.aidashboard.service.HarnessApprovalService;
-import io.smallrye.common.annotation.Blocking;
+import io.smallrye.mutiny.Uni;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -165,14 +165,13 @@ public final class UiHarnessHookResource
 
     @POST
     @Path( "/wait" )
-    @Blocking
-    public ApprovalResolution waitForDecision( final StartApprovalRequest request )
+    public Uni<ApprovalResolution> waitForDecision( final StartApprovalRequest request )
     {
         Objects.requireNonNull( request, "request must not be null" );
         final Duration timeout = request.waitSeconds() == null
                 ? Duration.ofSeconds( 120 )
                 : Duration.ofSeconds( request.waitSeconds() );
-        return approvalService.waitForDecision(
+        return approvalService.waitForDecisionAsync(
                 request.toolCallId(),
                 request.conversationId(),
                 request.toolName(),

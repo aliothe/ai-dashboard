@@ -7,7 +7,7 @@ import java.util.Objects;
  *
  * <p>Thread safety: Immutable value object.</p>
  *
- * @param decision lowercase protocol decision ({@code "allow"}, {@code "deny"}, or {@code "ask"})
+ * @param decision lowercase protocol decision ({@code "auto_approve"}, {@code "deny"}, or {@code "ask"})
  * @param reason optional human-readable explanation
  */
 public record ApprovalResolution( String decision, String reason )

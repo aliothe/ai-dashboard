@@ -5,6 +5,7 @@ import com.aidashboard.domain.DashboardEvent
 import com.aidashboard.domain.HarnessApprovalDecision
 import com.aidashboard.domain.PendingToolApproval
 import io.smallrye.mutiny.Multi
+import io.smallrye.mutiny.Uni
 import spock.lang.Specification
 
 import java.time.Clock
@@ -15,9 +16,15 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.function.Consumer
 
 class HarnessApprovalSpec extends Specification
 {
+    def setupSpec()
+    {
+        // Initialize MicroProfile ContextManagerProvider once on a single thread outside Quarkus bootstrap.
+        Uni.createFrom().item( 0 ).onItem().invoke( { _ -> } as Consumer<Integer> ).await().indefinitely()
+    }
     static final class StubPublisher implements DashboardEventPublisher
     {
         final List<DashboardEvent> published = new CopyOnWriteArrayList<>()
@@ -130,10 +137,10 @@ class HarnessApprovalSpec extends Specification
         ApprovalResolution res1 = first.get( 5, TimeUnit.SECONDS )
         ApprovalResolution res2 = second.get( 5, TimeUnit.SECONDS )
 
-        then: "both queued edits resolve to allow and session rule is recorded"
+        then: "both queued edits resolve to auto_approve and session rule is recorded"
         resolved
-        res1.decision() == "allow"
-        res2.decision() == "allow"
+        res1.decision() == "auto_approve"
+        res2.decision() == "auto_approve"
         service.listVisibleApprovals().isEmpty()
         service.getSettings().sessionRules().size() == 1
 
@@ -142,7 +149,7 @@ class HarnessApprovalSpec extends Specification
                 "call-3", "conv-1", "replace_file_content", "/repo/c.cpp", "/repo", "gemini-4-neon-high", Duration.ofSeconds( 10 ) )
 
         then: "it is auto-allowed immediately without blocking"
-        res3.decision() == "allow"
+        res3.decision() == "auto_approve"
 
         when: "user clears session rules and denies a command"
         service.clearSessionRules()
@@ -198,6 +205,35 @@ class HarnessApprovalSpec extends Specification
 
         cleanup:
         executor.shutdownNow()
+        service.shutdown()
+    }
+
+    def "cancelling an interactive wait (hook disconnect) immediately demotes the approval to passive terminal mode"()
+    {
+        given:
+        StubPublisher events = new StubPublisher( 1 )
+        Clock fixedClock = Clock.fixed( Instant.parse( "2026-12-12T12:00:00Z" ), ZoneOffset.UTC )
+        HarnessApprovalService service = new HarnessApprovalService( events, fixedClock, 0L )
+
+        when:
+        def cancellable = service.waitForDecisionAsync(
+                "call-drop", "conv-1", "edit_file", "/repo/main.cpp", "/repo", "gemini-4-neon-high", Duration.ofSeconds( 60 ) )
+                .subscribe().with( { _ -> } as Consumer<ApprovalResolution> )
+
+        then:
+        service.listVisibleApprovals().size() == 1
+        service.listVisibleApprovals()[ 0 ].interactive()
+
+        when: "the hook client disconnects (e.g. Antigravity timed out the hook)"
+        cancellable.cancel()
+
+        then: "banner immediately switches to passive (interactive=false) and stale clicks return false"
+        service.listVisibleApprovals().size() == 1
+        !service.listVisibleApprovals()[ 0 ].interactive()
+        !service.resolveDecision( "call-drop", HarnessApprovalDecision.ALLOW, "", false )
+        service.listVisibleApprovals().size() == 1
+
+        cleanup:
         service.shutdown()
     }
 }

@@ -123,7 +123,7 @@ sequenceDiagram
             Dash-->>UI: SSE harness.approval_pending (Allow / Deny / Session rule banner)
             Human->>UI: Click "Allow once" or "Allow in workspace" (or "Deny")
             UI->>Dash: POST /ui/api/harness/approvals/{id}/decide (X-Dashboard-Token)
-            Dash-->>Hook: {"decision": "allow" | "deny" | "ask"}
+            Dash-->>Hook: {"decision": "auto_approve" | "deny" | "ask"}
             Dash-->>UI: SSE harness.approval_resolved
         end
 

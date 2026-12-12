@@ -1006,13 +1006,17 @@ class DashboardApp extends HTMLElement {
         const reasonInput = banner.querySelector(`[data-deny-reason="${CSS.escape(id)}"]`);
         const reason = reasonInput ? reasonInput.value.trim() : '';
         try {
-          await api.decideHarnessApproval(id, { decision, reason, allowForWorkspace }, this._approvalSettings.csrfToken);
-          const toastLabel = decision === 'ALLOW'
-            ? (allowForWorkspace ? 'Allowed and added session rule' : 'Approved tool call')
-            : decision === 'DENY'
-              ? 'Denied tool call'
-              : 'Deferred to terminal prompt';
-          this.showToast(toastLabel, decision === 'DENY' ? 'info' : 'success');
+          const result = await api.decideHarnessApproval(id, { decision, reason, allowForWorkspace }, this._approvalSettings.csrfToken);
+          if (result && result.cleared === 0) {
+            this.showToast('Hook already timed out or disconnected — approve in your terminal', 'info');
+          } else {
+            const toastLabel = decision === 'ALLOW'
+              ? (allowForWorkspace ? 'Allowed and added session rule' : 'Approved tool call')
+              : decision === 'DENY'
+                ? 'Denied tool call'
+                : 'Deferred to terminal prompt';
+            this.showToast(toastLabel, decision === 'DENY' ? 'info' : 'success');
+          }
           await this.refreshActiveState();
         } catch (err) {
           this.showToast(err.message, 'error');

@@ -111,7 +111,9 @@ def main() -> None:
                     timeout_seconds=float(WAIT_SECONDS + 5),
                 )
                 decision = str(result.get("decision", "")).strip().lower()
-                if decision in ("allow", "deny", "ask"):
+                if decision == "allow":
+                    decision = "auto_approve"
+                if decision in ("auto_approve", "deny", "ask"):
                     out = {"decision": decision}
                     reason = str(result.get("reason", "")).strip()
                     if reason:
