@@ -22,7 +22,25 @@ BASE_URL = os.environ.get("AI_DASHBOARD_URL", "http://127.0.0.1:8080").rstrip("/
 def extract_target(tool_name: str, args: dict) -> str:
     if not isinstance(args, dict):
         return ""
-    for key in ("Path", "path", "TargetFile", "filePath", "CommandLine", "commandLine"):
+    questions = args.get("questions")
+    if isinstance(questions, list) and questions:
+        first = questions[0]
+        if isinstance(first, dict) and isinstance(first.get("question"), str):
+            text = first["question"].strip()
+            return text if len(text) <= 140 else text[:137] + "..."
+    for key in (
+        "Path",
+        "path",
+        "TargetFile",
+        "targetFile",
+        "target_file",
+        "FilePath",
+        "filePath",
+        "file_path",
+        "CommandLine",
+        "commandLine",
+        "command_line",
+    ):
         val = args.get(key)
         if isinstance(val, str) and val.strip():
             text = val.strip()
@@ -44,6 +62,7 @@ def post_json(path: str, payload: dict) -> None:
 
 def main() -> None:
     hook_name = ""
+    tool_name = ""
     try:
         raw = sys.stdin.read()
         if not raw.strip():
@@ -83,7 +102,9 @@ def main() -> None:
         # Fail open silently so hooks never interfere with Antigravity execution.
         pass
     if hook_name == "PreToolUse":
-        print(json.dumps({"decision": "ask"}))
+        # ask_question is itself a user prompt; allow it without double-prompting.
+        decision = "allow" if tool_name == "ask_question" else "ask"
+        print(json.dumps({"decision": decision}))
     else:
         print("{}")
 

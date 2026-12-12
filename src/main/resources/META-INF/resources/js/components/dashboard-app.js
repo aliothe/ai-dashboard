@@ -829,8 +829,13 @@ class DashboardApp extends HTMLElement {
     const rowsHtml = this._harnessApprovals.map((item) => {
       const startedMs = Date.parse(item.startedAt);
       const elapsedSec = Number.isNaN(startedMs) ? 0 : Math.max(0, Math.floor((nowMs - startedMs) / 1000));
-      const isFileEdit = item.toolName === 'edit_file' || item.toolName === 'write_file';
-      const label = isFileEdit ? 'File edit awaiting approval' : 'Tool awaiting approval';
+      const isFileEdit = ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'].includes(item.toolName);
+      const isQuestion = item.toolName === 'ask_question';
+      const label = isQuestion
+        ? 'Question awaiting your answer'
+        : isFileEdit
+          ? 'File edit awaiting approval'
+          : 'Command / tool awaiting approval';
       const workspaceName = item.workspacePath ? item.workspacePath.split('/').filter(Boolean).pop() : '';
       return `
         <div class="harness-approval-row">

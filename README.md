@@ -100,7 +100,7 @@ When Antigravity pauses mid-tool-call waiting for you to allow a file edit (`edi
   "ai-dashboard-approval-tracker": {
     "PreToolUse": [
       {
-        "matcher": "edit_file|write_file|run_command",
+        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|ask_question",
         "hooks": [
           {
             "type": "command",
@@ -112,7 +112,7 @@ When Antigravity pauses mid-tool-call waiting for you to allow a file edit (`edi
     ],
     "PostToolUse": [
       {
-        "matcher": "edit_file|write_file|run_command",
+        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|ask_question",
         "hooks": [
           {
             "type": "command",
