@@ -6,8 +6,9 @@ Listens to PreToolUse, PostToolUse, and Stop hook payloads on stdin and reports
 pending file edits or commands to http://127.0.0.1:8080/ui/api/harness/approvals
 so the dashboard highlights when Antigravity is waiting for user approval.
 
-Always prints {} on stdout and exits 0 so it never blocks or alters Antigravity
-permission decisions, even when the dashboard is not running.
+Prints {"decision": "ask"} on PreToolUse (respecting Antigravity's Always Allow cache)
+and {} on PostToolUse/Stop, exiting 0 and failing open silently if the dashboard is
+not running.
 """
 
 import json
@@ -42,6 +43,7 @@ def post_json(path: str, payload: dict) -> None:
 
 
 def main() -> None:
+    hook_name = ""
     try:
         raw = sys.stdin.read()
         if not raw.strip():
@@ -80,7 +82,10 @@ def main() -> None:
     except Exception:
         # Fail open silently so hooks never interfere with Antigravity execution.
         pass
-    print("{}")
+    if hook_name == "PreToolUse":
+        print(json.dumps({"decision": "ask"}))
+    else:
+        print("{}")
 
 
 if __name__ == "__main__":

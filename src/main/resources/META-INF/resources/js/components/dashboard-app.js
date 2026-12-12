@@ -427,10 +427,10 @@ class DashboardApp extends HTMLElement {
           width: 24px;
           height: 24px;
           border-radius: 6px;
-          background: linear-gradient(135deg, var(--accent-primary), var(--accent-purple));
+          background: var(--btn-primary-bg);
           display: grid;
           place-items: center;
-          color: #ffffff;
+          color: var(--btn-primary-text);
           font-size: 12px;
           font-family: var(--font-mono);
         }
@@ -504,14 +504,27 @@ class DashboardApp extends HTMLElement {
         .empty-state h2 { margin: 0 0 8px 0; }
         .empty-state p { margin: 0 0 16px 0; color: var(--text-secondary); }
         .btn-primary {
-          background: var(--accent-primary);
-          color: #ffffff;
+          background: var(--btn-primary-bg);
+          color: var(--btn-primary-text);
           border: none;
           border-radius: var(--radius-sm);
           padding: 8px 14px;
           font-size: 13px;
           font-weight: 600;
           cursor: pointer;
+        }
+        .btn-primary:hover { background: var(--btn-primary-hover); }
+        button:focus-visible,
+        input:focus-visible,
+        textarea:focus-visible,
+        select:focus-visible {
+          outline: 2px solid var(--focus-ring);
+          outline-offset: 2px;
+        }
+        input::placeholder,
+        textarea::placeholder {
+          color: var(--text-muted);
+          opacity: 1;
         }
         .lanes {
           display: flex;

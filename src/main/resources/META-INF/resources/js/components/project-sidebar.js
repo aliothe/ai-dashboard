@@ -71,8 +71,8 @@ class ProjectSidebar extends HTMLElement {
           color: var(--text-secondary);
         }
         .btn-new {
-          background: var(--accent-primary);
-          color: #ffffff;
+          background: var(--btn-primary-bg);
+          color: var(--btn-primary-text);
           border: none;
           border-radius: var(--radius-sm);
           padding: 6px 10px;
@@ -80,7 +80,11 @@ class ProjectSidebar extends HTMLElement {
           font-weight: 600;
           cursor: pointer;
         }
-        .btn-new:hover { opacity: 0.92; }
+        .btn-new:hover { background: var(--btn-primary-hover); }
+        button:focus-visible {
+          outline: 2px solid var(--focus-ring);
+          outline-offset: 2px;
+        }
         .list {
           flex: 1;
           overflow-y: auto;

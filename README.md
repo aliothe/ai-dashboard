@@ -33,7 +33,7 @@ To start the dashboard in Quarkus dev mode with a pre-seeded sample project, run
 ./gradlew quarkusDev
 ```
 
-To run dev mode against a separate SQLite test database (optionally disabling dev sample seeding), set `QUARKUS_DATASOURCE_JDBC_URL` and `_DEV_DASHBOARD_DEV_SEED_ENABLED=false`:
+To run dev mode against a separate SQLite test database (optionally disabling dev sample seeding), set `QUARKUS_DATASOURCE_JDBC_URL` to a full absolute path (do not use `~`, which JDBC does not expand) and `_DEV_DASHBOARD_DEV_SEED_ENABLED=false`:
 
 ```bash
 QUARKUS_DATASOURCE_JDBC_URL="jdbc:sqlite:/tmp/test-dashboard.db?transaction_mode=IMMEDIATE&foreign_keys=on&busy_timeout=5000&journal_mode=WAL" \
@@ -41,7 +41,7 @@ _DEV_DASHBOARD_DEV_SEED_ENABLED=false \
 ./gradlew quarkusDev
 ```
 
-Open `http://127.0.0.1:8080` in your browser. By default, the embedded SQLite database is created automatically at `./data/dashboard.db`.
+Open `http://127.0.0.1:8080` in your browser. By default, the embedded SQLite database is created automatically at `./data/dashboard.db`. On clean shutdown, the dashboard automatically checkpoints and truncates the SQLite WAL journal so you can back up or move the single `.db` file cleanly (if copying while the server is still running, also copy the sibling `-wal` and `-shm` files).
 
 ### Standalone local JAR
 
@@ -133,7 +133,7 @@ When Antigravity pauses mid-tool-call waiting for you to allow a file edit (`edi
 }
 ```
 
-The hook always prints `{}` and fails open silently if the dashboard is not running, so it never alters Antigravity's permission model. The `"timeout": 5` setting applies only to the brief localhost HTTP notification (typically ~30ms), not to how long you have to approve a prompt in Antigravity. Instant auto-approved edits finish within the 1.5-second grace window (`dashboard.approval-grace-ms`) and do not flicker in the UI. If you run the dashboard on a non-default port, set `AI_DASHBOARD_URL` in your environment (defaults to `http://127.0.0.1:8080`). Start a new Antigravity session after editing `~/.gemini/config/hooks.json` so the hooks take effect.
+The hook returns `{"decision": "ask"}` on `PreToolUse` (respecting Antigravity's "Always Allow" cache) and `{}` on `PostToolUse`/`Stop`, failing open silently if the dashboard is not running. The `"timeout": 5` setting applies only to the brief localhost HTTP notification (typically ~30ms), not to how long you have to approve a prompt in Antigravity. Instant auto-approved edits finish within the 1.5-second grace window (`dashboard.approval-grace-ms`) and do not flicker in the UI. If you run the dashboard on a non-default port, set `AI_DASHBOARD_URL` in your environment (defaults to `http://127.0.0.1:8080`). Start a new Antigravity session after editing `~/.gemini/config/hooks.json` so the hooks take effect.
 
 ### 4. Start a session from another project directory
 
@@ -189,4 +189,4 @@ All source files and documentation use `UTF-8`, and every Java compilation task 
 ./gradlew clean build
 ```
 
-For architectural and design details, see [implementation-plan.md](docs/implementation-plan.md).
+For system diagrams, end-to-end `/swarm` sequence flows, and design details, see [architecture.md](docs/architecture.md), [implementation-plan.md](docs/implementation-plan.md), and [workflow-plan.md](docs/workflow-plan.md).

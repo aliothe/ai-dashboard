@@ -1,5 +1,6 @@
 package com.aidashboard.persistence;
 
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -53,12 +54,27 @@ public class SqliteInitializer
         LOG.infof( "SQLite database initialized and Flyway migrations applied for %s", jdbcUrl );
     }
 
+    void onStop( @Observes final ShutdownEvent event )
+    {
+        try( Connection connection = dataSource.getConnection();
+             Statement statement = connection.createStatement() )
+        {
+            statement.execute( "PRAGMA wal_checkpoint(TRUNCATE)" );
+            LOG.info( "Checkpointed and truncated SQLite WAL journal on shutdown" );
+        }
+        catch( final SQLException e )
+        {
+            LOG.warnf( e, "Failed to checkpoint SQLite WAL journal during shutdown" );
+        }
+    }
+
     private void configureSqlitePragmas()
     {
         try( Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement() )
         {
             statement.execute( "PRAGMA journal_mode = WAL" );
+            statement.execute( "PRAGMA wal_autocheckpoint = 10" );
             statement.execute( "PRAGMA foreign_keys = ON" );
             statement.execute( "PRAGMA busy_timeout = 5000" );
         }

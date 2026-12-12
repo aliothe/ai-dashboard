@@ -88,14 +88,17 @@ class PriorityLane extends HTMLElement {
         .pill.active {
           background: var(--accent-success-bg);
           color: var(--accent-success);
+          border: 1px solid var(--accent-success-border);
         }
         .pill.locked {
           background: var(--accent-danger-bg);
           color: var(--accent-danger);
+          border: 1px solid var(--accent-danger-border);
         }
         .pill.clear {
-          background: var(--border-subtle);
+          background: var(--bg-pill-neutral);
           color: var(--text-secondary);
+          border: 1px solid var(--border-subtle);
         }
         .btn-add {
           background: transparent;
@@ -110,6 +113,10 @@ class PriorityLane extends HTMLElement {
         .btn-add:hover {
           color: var(--text-primary);
           border-color: var(--accent-primary);
+        }
+        .btn-add:focus-visible {
+          outline: 2px solid var(--focus-ring);
+          outline-offset: 2px;
         }
         .lock-banner {
           margin-bottom: 12px;

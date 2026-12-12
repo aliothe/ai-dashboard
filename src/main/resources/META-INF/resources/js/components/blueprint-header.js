@@ -1,4 +1,4 @@
-import { escapeHtml } from '../utils.js';
+import { escapeHtml, renderSimpleMarkdown } from '../utils.js';
 
 /**
  * Displays the active blueprint metadata, DRAFT/ACTIVE/PAUSED lifecycle controls, priority gate indicator,
@@ -115,7 +115,7 @@ class BlueprintHeader extends HTMLElement {
         .tab {
           background: var(--bg-surface-elevated);
           color: var(--text-secondary);
-          border: 1px solid var(--border-subtle);
+          border: 1px solid var(--border-strong);
           border-radius: var(--radius-sm);
           padding: 6px 10px;
           font-size: 12px;
@@ -125,10 +125,19 @@ class BlueprintHeader extends HTMLElement {
           align-items: center;
           gap: 6px;
         }
+        .tab:hover {
+          background: var(--bg-surface-hover);
+          color: var(--text-primary);
+        }
+        .tab:focus-visible,
+        button.action-btn:focus-visible {
+          outline: 2px solid var(--focus-ring);
+          outline-offset: 2px;
+        }
         .tab.active {
           background: var(--accent-primary-bg);
           color: var(--accent-primary);
-          border-color: var(--accent-primary);
+          border-color: var(--accent-primary-border);
         }
         .tab.add-tab, .tab.archive-toggle {
           background: transparent;
@@ -138,18 +147,18 @@ class BlueprintHeader extends HTMLElement {
         .tab-status {
           font-family: var(--font-mono);
           font-size: 10px;
-          padding: 1px 5px;
+          padding: 2px 6px;
           border-radius: 4px;
-          background: var(--border-subtle);
+          background: var(--bg-pill-neutral);
           color: var(--text-secondary);
         }
         .tab-status.draft { background: var(--accent-purple-bg); color: var(--accent-purple); }
         .tab-status.active { background: var(--accent-success-bg); color: var(--accent-success); }
         .tab-status.paused { background: var(--accent-warning-bg); color: var(--accent-warning); }
         .tab-badge {
-          font-size: 10px;
+          font-size: 11px;
           font-family: var(--font-mono);
-          opacity: 0.75;
+          color: var(--text-muted);
         }
         .top {
           display: flex;
@@ -169,25 +178,65 @@ class BlueprintHeader extends HTMLElement {
           margin: 0;
           font-size: 20px;
           font-weight: 700;
+          color: var(--text-primary);
         }
         .status-pill {
           font-family: var(--font-mono);
           font-size: 11px;
           font-weight: 700;
-          padding: 3px 8px;
+          padding: 3px 9px;
           border-radius: 999px;
+          border: 1px solid transparent;
         }
-        .status-pill.draft { background: var(--accent-purple-bg); color: var(--accent-purple); }
-        .status-pill.active { background: var(--accent-success-bg); color: var(--accent-success); }
-        .status-pill.paused { background: var(--accent-warning-bg); color: var(--accent-warning); }
-        .status-pill.completed { background: var(--accent-success-bg); color: var(--accent-success); }
-        .status-pill.archived { background: var(--border-subtle); color: var(--text-muted); }
-        .summary {
-          margin: 0;
+        .status-pill.draft { background: var(--accent-purple-bg); color: var(--accent-purple); border-color: var(--accent-purple-border); }
+        .status-pill.active { background: var(--accent-success-bg); color: var(--accent-success); border-color: var(--accent-success-border); }
+        .status-pill.paused { background: var(--accent-warning-bg); color: var(--accent-warning); border-color: var(--accent-warning-border); }
+        .status-pill.completed { background: var(--accent-success-bg); color: var(--accent-success); border-color: var(--accent-success-border); }
+        .status-pill.archived { background: var(--bg-pill-neutral); color: var(--text-secondary); border-color: var(--border-strong); }
+        .summary-box {
+          margin-top: 10px;
+          padding: 12px 14px;
+          background: var(--bg-surface-elevated);
+          border: 1px solid var(--border-subtle);
+          border-radius: var(--radius-md);
           color: var(--text-secondary);
+          font-size: 14px;
+          line-height: 1.6;
+          max-width: 82ch;
+        }
+        .summary-box p { margin: 0 0 8px 0; }
+        .summary-box p:last-child,
+        .summary-box ul:last-child { margin-bottom: 0; }
+        .summary-box h3,
+        .summary-box h4,
+        .summary-box h5 {
+          margin: 10px 0 5px 0;
           font-size: 13px;
-          max-width: 78ch;
-          white-space: pre-wrap;
+          font-weight: 700;
+          color: var(--text-primary);
+          letter-spacing: 0.01em;
+        }
+        .summary-box h3:first-child,
+        .summary-box h4:first-child,
+        .summary-box h5:first-child { margin-top: 0; }
+        .summary-box ul {
+          margin: 0 0 8px 0;
+          padding-left: 18px;
+        }
+        .summary-box li { margin-bottom: 4px; }
+        .summary-box strong { color: var(--text-primary); font-weight: 600; }
+        .summary-box code {
+          font-family: var(--font-mono);
+          font-size: 12px;
+          background: var(--bg-pill-neutral);
+          color: var(--text-primary);
+          padding: 1px 5px;
+          border-radius: 4px;
+        }
+        .summary-empty {
+          margin: 4px 0 0 0;
+          color: var(--text-muted);
+          font-size: 13px;
         }
         .actions {
           display: flex;
@@ -200,25 +249,33 @@ class BlueprintHeader extends HTMLElement {
           color: var(--text-primary);
           border: 1px solid var(--border-strong);
           border-radius: var(--radius-sm);
-          padding: 7px 11px;
+          padding: 7px 12px;
           font-size: 12px;
           font-weight: 600;
           cursor: pointer;
         }
         button.action-btn:hover { background: var(--bg-surface-hover); }
         button.action-btn.primary {
-          background: var(--accent-primary);
-          border-color: var(--accent-primary);
-          color: #ffffff;
+          background: var(--btn-primary-bg);
+          border-color: var(--btn-primary-bg);
+          color: var(--btn-primary-text);
+        }
+        button.action-btn.primary:hover {
+          background: var(--btn-primary-hover);
+          border-color: var(--btn-primary-hover);
         }
         button.action-btn.approve {
-          background: var(--accent-success);
-          border-color: var(--accent-success);
-          color: #052e16;
+          background: var(--btn-approve-bg);
+          border-color: var(--btn-approve-bg);
+          color: var(--btn-approve-text);
+        }
+        button.action-btn.approve:hover {
+          background: var(--btn-approve-hover);
+          border-color: var(--btn-approve-hover);
         }
         button.action-btn.pause {
           background: var(--accent-warning-bg);
-          border-color: var(--accent-warning);
+          border-color: var(--accent-warning-border);
           color: var(--accent-warning);
         }
         .progress-row {
@@ -230,13 +287,14 @@ class BlueprintHeader extends HTMLElement {
         .track {
           flex: 1;
           height: 8px;
-          background: var(--border-subtle);
+          background: var(--bg-pill-neutral);
+          border: 1px solid var(--border-subtle);
           border-radius: 999px;
           overflow: hidden;
         }
         .fill {
           height: 100%;
-          background: linear-gradient(90deg, var(--accent-primary), var(--accent-success));
+          background: linear-gradient(90deg, var(--btn-primary-bg), var(--accent-success));
           transition: width 0.25s ease;
         }
         .stats {
@@ -247,18 +305,20 @@ class BlueprintHeader extends HTMLElement {
         }
         .gate {
           margin-top: 12px;
-          padding: 9px 12px;
+          padding: 10px 12px;
           border-radius: var(--radius-sm);
+          border: 1px solid transparent;
           display: flex;
           align-items: center;
           gap: 9px;
-          font-size: 12px;
+          font-size: 13px;
+          line-height: 1.45;
         }
-        .gate.active { background: var(--accent-warning-bg); color: var(--accent-warning); }
-        .gate.draft { background: var(--accent-purple-bg); color: var(--accent-purple); }
-        .gate.paused { background: var(--accent-danger-bg); color: var(--accent-danger); }
-        .gate.complete { background: var(--accent-success-bg); color: var(--accent-success); }
-        .gate.archived { background: var(--border-subtle); color: var(--text-secondary); }
+        .gate.active { background: var(--accent-warning-bg); color: var(--accent-warning); border-color: var(--accent-warning-border); }
+        .gate.draft { background: var(--accent-purple-bg); color: var(--accent-purple); border-color: var(--accent-purple-border); }
+        .gate.paused { background: var(--accent-danger-bg); color: var(--accent-danger); border-color: var(--accent-danger-border); }
+        .gate.complete { background: var(--accent-success-bg); color: var(--accent-success); border-color: var(--accent-success-border); }
+        .gate.archived { background: var(--bg-pill-neutral); color: var(--text-secondary); border-color: var(--border-strong); }
         .dot {
           width: 8px;
           height: 8px;
@@ -274,7 +334,9 @@ class BlueprintHeader extends HTMLElement {
             <h1>${escapeHtml(blueprint.title)}</h1>
             <span class="status-pill ${blueprint.status.toLowerCase()}">${escapeHtml(statusBadgeText)}</span>
           </div>
-          <p class="summary">${escapeHtml(blueprint.summaryMarkdown || 'No blueprint summary provided yet.')}</p>
+          ${blueprint.summaryMarkdown && blueprint.summaryMarkdown.trim()
+            ? `<div class="summary-box">${renderSimpleMarkdown(blueprint.summaryMarkdown)}</div>`
+            : `<p class="summary-empty">No blueprint summary provided yet.</p>`}
         </div>
         <div class="actions">
           ${lifecycleButtons}

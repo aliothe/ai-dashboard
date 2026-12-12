@@ -130,9 +130,9 @@ class TeamConfigPanel extends HTMLElement {
           border-radius: 999px;
           font-weight: 600;
         }
-        .pill.orch { background: var(--accent-primary-bg); color: var(--accent-primary); }
-        .pill.coder { background: var(--accent-purple-bg); color: var(--accent-purple); }
-        .pill.reviewer { background: var(--accent-success-bg); color: var(--accent-success); }
+        .pill.orch { background: var(--accent-primary-bg); color: var(--accent-primary); border: 1px solid var(--accent-primary-border); }
+        .pill.coder { background: var(--accent-purple-bg); color: var(--accent-purple); border: 1px solid var(--accent-purple-border); }
+        .pill.reviewer { background: var(--accent-success-bg); color: var(--accent-success); border: 1px solid var(--accent-success-border); }
         .summary-actions {
           display: flex;
           align-items: center;
@@ -213,10 +213,19 @@ class TeamConfigPanel extends HTMLElement {
           font-weight: 600;
           cursor: pointer;
         }
+        button:focus-visible,
+        select:focus-visible,
+        input:focus-visible {
+          outline: 2px solid var(--focus-ring);
+          outline-offset: 2px;
+        }
         .btn-primary {
-          background: var(--accent-primary);
-          color: #ffffff;
+          background: var(--btn-primary-bg);
+          color: var(--btn-primary-text);
           border: none;
+        }
+        .btn-primary:hover {
+          background: var(--btn-primary-hover);
         }
         .btn-secondary {
           background: var(--bg-surface-elevated);
@@ -226,7 +235,7 @@ class TeamConfigPanel extends HTMLElement {
         .btn-danger {
           background: var(--accent-danger-bg);
           color: var(--accent-danger);
-          border: 1px solid var(--accent-danger);
+          border: 1px solid var(--accent-danger-border);
         }
       </style>
       ${summaryPills}

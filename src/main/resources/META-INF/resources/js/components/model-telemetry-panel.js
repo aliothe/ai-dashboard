@@ -89,6 +89,10 @@ class ModelTelemetryPanel extends HTMLElement {
           font-weight: 600;
           cursor: pointer;
         }
+        .btn:focus-visible {
+          outline: 2px solid var(--focus-ring);
+          outline-offset: 2px;
+        }
         .table-wrap {
           margin-top: 12px;
           overflow-x: auto;

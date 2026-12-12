@@ -208,6 +208,18 @@ class TaskDetailDrawer extends HTMLElement {
           box-sizing: border-box;
         }
         textarea { min-height: 60px; resize: vertical; }
+        input::placeholder,
+        textarea::placeholder {
+          color: var(--text-muted);
+          opacity: 1;
+        }
+        button:focus-visible,
+        input:focus-visible,
+        textarea:focus-visible,
+        select:focus-visible {
+          outline: 2px solid var(--focus-ring);
+          outline-offset: 2px;
+        }
         .hint { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
         .row-actions { display: flex; flex-wrap: wrap; gap: 7px; }
         .btn {
@@ -221,10 +233,11 @@ class TaskDetailDrawer extends HTMLElement {
           color: var(--text-primary);
         }
         .btn:hover { background: var(--bg-surface-hover); }
-        .btn.primary { background: var(--accent-primary); border-color: var(--accent-primary); color: #ffffff; }
-        .btn.success { background: var(--accent-success-bg); border-color: var(--accent-success); color: var(--accent-success); }
-        .btn.warn { background: var(--accent-warning-bg); border-color: var(--accent-warning); color: var(--accent-warning); }
-        .btn.danger { background: var(--accent-danger-bg); border-color: var(--accent-danger); color: var(--accent-danger); }
+        .btn.primary { background: var(--btn-primary-bg); border-color: var(--btn-primary-bg); color: var(--btn-primary-text); }
+        .btn.primary:hover { background: var(--btn-primary-hover); border-color: var(--btn-primary-hover); }
+        .btn.success { background: var(--accent-success-bg); border-color: var(--accent-success-border); color: var(--accent-success); }
+        .btn.warn { background: var(--accent-warning-bg); border-color: var(--accent-warning-border); color: var(--accent-warning); }
+        .btn.danger { background: var(--accent-danger-bg); border-color: var(--accent-danger-border); color: var(--accent-danger); }
         .timeline { display: flex; flex-direction: column; gap: 8px; }
         .event {
           background: var(--bg-surface-elevated);

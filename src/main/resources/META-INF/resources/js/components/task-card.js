@@ -27,6 +27,9 @@ class TaskCard extends HTMLElement {
     }
 
     const statusClass = t.status.toLowerCase();
+    const lockedBadge = this._locked
+      ? `<span class="badge locked-tier">Tier locked</span>`
+      : '';
     const isAwaitingUserInput = t.status === 'BLOCKED' && t.blockedReason === 'AWAITING_USER_INPUT';
     const awaitingInputBadge = isAwaitingUserInput
       ? `<span class="badge awaiting-input"><span class="pulse-dot"></span>Waiting on you</span>`
@@ -71,22 +74,26 @@ class TaskCard extends HTMLElement {
         .card {
           width: 100%;
           text-align: left;
-          background: var(--bg-surface-elevated);
-          border: 1px solid var(--border-subtle);
+          background: ${this._locked ? 'var(--bg-locked)' : 'var(--bg-surface-elevated)'};
+          border: 1px ${this._locked ? 'dashed' : 'solid'} ${this._locked ? 'var(--border-strong)' : 'var(--border-subtle)'};
           border-radius: var(--radius-md);
           padding: 12px 14px;
           color: var(--text-primary);
           cursor: pointer;
           transition: border-color 0.15s ease, transform 0.12s ease;
-          opacity: ${this._locked ? '0.68' : '1'};
         }
         .card.awaiting-input {
-          border-color: var(--accent-warning);
+          border-style: solid;
+          border-color: var(--accent-warning-border);
           box-shadow: 0 0 0 1px var(--accent-warning-bg);
         }
         .card:hover {
           border-color: var(--accent-primary);
           transform: translateY(-1px);
+        }
+        .card:focus-visible {
+          outline: 2px solid var(--focus-ring);
+          outline-offset: 2px;
         }
         .top {
           display: flex;
@@ -114,12 +121,13 @@ class TaskCard extends HTMLElement {
           border-radius: 999px;
           white-space: nowrap;
         }
-        .badge.todo { background: var(--border-subtle); color: var(--text-secondary); }
+        .badge.todo { background: var(--bg-pill-neutral); color: var(--text-secondary); }
         .badge.in_progress { background: var(--accent-primary-bg); color: var(--accent-primary); }
         .badge.in_review { background: var(--accent-warning-bg); color: var(--accent-warning); }
         .badge.blocked { background: var(--accent-danger-bg); color: var(--accent-danger); }
         .badge.done { background: var(--accent-success-bg); color: var(--accent-success); }
-        .badge.cancelled { background: var(--border-subtle); color: var(--text-muted); text-decoration: line-through; }
+        .badge.cancelled { background: var(--bg-pill-neutral); color: var(--text-secondary); text-decoration: line-through; }
+        .badge.locked-tier { background: var(--bg-pill-neutral); color: var(--text-secondary); border: 1px dashed var(--border-strong); }
         .badge.preempted { background: var(--accent-warning-bg); color: var(--accent-warning); }
         .badge.manual { background: var(--accent-danger-bg); color: var(--accent-danger); }
         .badge.awaiting-input {
@@ -233,6 +241,7 @@ class TaskCard extends HTMLElement {
           <span class="title">${escapeHtml(t.title)}</span>
           <div class="badges">
             ${awaitingInputBadge}
+            ${lockedBadge}
             <span class="badge ${statusClass}">${escapeHtml(statusLabel(t.status))}</span>
             ${durationBadge}
             ${preemptedBadge}
