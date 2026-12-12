@@ -36,4 +36,14 @@ public interface DashboardEventPublisher
      * @return reactive {@link Multi} emitting {@link DashboardEvent} instances
      */
     Multi<DashboardEvent> stream();
+
+    /**
+     * Returns the current number of active live browser SSE subscribers.
+     *
+     * @return non-negative count of connected SSE subscribers
+     */
+    default int activeSubscriberCount()
+    {
+        return 0;
+    }
 }

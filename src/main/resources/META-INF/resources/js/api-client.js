@@ -145,7 +145,33 @@ export const api = {
   listHarnessApprovals() {
     return request('/ui/api/harness/approvals');
   },
-  dismissHarnessApproval(toolCallId) {
-    return request(`/ui/api/harness/approvals/${encodeURIComponent(toolCallId)}`, { method: 'DELETE' });
+  getHarnessApprovalSettings() {
+    return request('/ui/api/harness/approvals/settings');
+  },
+  updateHarnessApprovalSettings(interactiveEnabled, csrfToken) {
+    return request('/ui/api/harness/approvals/settings', {
+      method: 'PUT',
+      headers: { 'X-Dashboard-Token': csrfToken || '' },
+      body: JSON.stringify({ interactiveEnabled })
+    });
+  },
+  decideHarnessApproval(toolCallId, body, csrfToken) {
+    return request(`/ui/api/harness/approvals/${encodeURIComponent(toolCallId)}/decide`, {
+      method: 'POST',
+      headers: { 'X-Dashboard-Token': csrfToken || '' },
+      body: JSON.stringify(body)
+    });
+  },
+  clearHarnessApprovalRules(csrfToken) {
+    return request('/ui/api/harness/approvals/rules', {
+      method: 'DELETE',
+      headers: { 'X-Dashboard-Token': csrfToken || '' }
+    });
+  },
+  dismissHarnessApproval(toolCallId, csrfToken) {
+    return request(`/ui/api/harness/approvals/${encodeURIComponent(toolCallId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Dashboard-Token': csrfToken || '' }
+    });
   }
 };

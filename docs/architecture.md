@@ -7,7 +7,7 @@ This document illustrates how the local browser UI, Antigravity `/swarm` harness
 Quarkus runs as a single local process on `127.0.0.1:8080` and serves four responsibilities:
 
 - **Static Web Components UI** (`/`): Renders the dark/light dashboard using native ES modules and Shadow DOM with WCAG 2.2 AA/AAA and APCA-verified contrast tokens.
-- **UI JSON and SSE API** (`/ui/api/*`, `/ui/api/events`): Serves project/blueprint snapshots, accepts human-in-the-loop actions, receives passive Antigravity hook pings (`/ui/api/harness/approvals`), and pushes real-time updates to connected browsers over Server-Sent Events.
+- **UI JSON and SSE API** (`/ui/api/*`, `/ui/api/events`): Serves project/blueprint snapshots, accepts human-in-the-loop actions, coordinates interactive Antigravity approval hooks (`/ui/api/harness/approvals/wait`, CSRF-protected `/{id}/decide`, and session rules), and pushes real-time updates to connected browsers over Server-Sent Events.
 - **MCP Streamable HTTP server** (`/mcp`): Exposes all agent tools (`sync_available_models`, `create_project`, `get_blueprint`, `get_team_config`, `claim_next_task`, `report_task_progress`, `submit_for_review`, `approve_task`, `request_changes`, `request_user_input`, `get_model_telemetry`, and related tools).
 - **Functional core and embedded SQLite persistence**: Pure immutable domain policies (`PriorityGatePolicy`, `TeamConfigPolicy`, `ObservabilityPolicy`) enforce strict priority gating, preemption, auto-unblocking, role authorization, and timing calculations inside serialized Narayana JTA + SQLite `IMMEDIATE` transactions (`WAL` mode with automatic shutdown checkpointing).
 
@@ -41,7 +41,7 @@ flowchart TB
         subgraph Shell["Imperative shell (Services)"]
             ProjSvc["ProjectService / BlueprintService / TeamConfigService"]
             TaskSvc["TaskWorkflowService / ModelCatalogService / ModelTelemetryService"]
-            ApprSvc["HarnessApprovalService (1.5s grace window)"]
+            ApprSvc["HarnessApprovalService (interactive wait, session rules, CSRF)"]
         end
 
         subgraph Core["Functional core (Pure immutable rules)"]
@@ -57,11 +57,11 @@ flowchart TB
     DB[("Embedded SQLite (WAL, IMMEDIATE, Flyway V1-V4, shutdown checkpoint)")]
 
     Browser -->|"GET /"| Static
-    Browser <-->|"Projects, Blueprints, Teams, Human actions"| UiApi
+    Browser <-->|"Projects, Blueprints, Teams, Allow/Deny approvals"| UiApi
     Sse -->|"Live SSE updates and (!) approval alerts"| Browser
 
     Coord <-->|"MCP JSON-RPC tools"| Mcp
-    Bridge -->|"POST /start and /end"| HookApi
+    Bridge <-->|"POST /wait (allow/deny/ask) and /end"| HookApi
 
     Mcp --> ProjSvc
     Mcp --> TaskSvc
@@ -118,11 +118,12 @@ sequenceDiagram
         Coord->>Dash: MCP claim_next_task(role=CODER, modelId=Neon)
         Coord->>Coder: Brief task spec + acceptance criteria on board
 
-        opt Interactive file-edit permission prompt in terminal
-            Hook->>Dash: POST /ui/api/harness/approvals/start
-            Dash-->>UI: SSE harness.approval_pending (banner + tab badge)
-            Human->>Coder: Allow file edit in terminal
-            Hook->>Dash: POST /ui/api/harness/approvals/end
+        opt Interactive file-edit or command approval from Browser UI
+            Hook->>Dash: POST /ui/api/harness/approvals/wait (long-poll)
+            Dash-->>UI: SSE harness.approval_pending (Allow / Deny / Session rule banner)
+            Human->>UI: Click "Allow once" or "Allow in workspace" (or "Deny")
+            UI->>Dash: POST /ui/api/harness/approvals/{id}/decide (X-Dashboard-Token)
+            Dash-->>Hook: {"decision": "allow" | "deny" | "ask"}
             Dash-->>UI: SSE harness.approval_resolved
         end
 

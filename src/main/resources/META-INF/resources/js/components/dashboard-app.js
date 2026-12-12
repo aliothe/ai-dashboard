@@ -23,6 +23,7 @@ class DashboardApp extends HTMLElement {
     this._selectedTaskEvents = [];
     this._activity = [];
     this._harnessApprovals = [];
+    this._approvalSettings = { interactiveEnabled: true, connectedBrowsers: 0, sessionRules: [], csrfToken: '' };
     this._approvalTicker = null;
     this._sseConnected = false;
     this._toast = null;
@@ -47,15 +48,17 @@ class DashboardApp extends HTMLElement {
 
   async loadInitialData() {
     try {
-      const [models, projects, recentEvents, harnessApprovals] = await Promise.all([
+      const [models, projects, recentEvents, harnessApprovals, approvalSettings] = await Promise.all([
         api.listModels(true),
         api.listProjects(),
         api.getRecentActivity(35),
-        api.listHarnessApprovals()
+        api.listHarnessApprovals(),
+        api.getHarnessApprovalSettings()
       ]);
       this._models = models;
       this._projects = projects;
       this._harnessApprovals = harnessApprovals || [];
+      this._approvalSettings = approvalSettings || this._approvalSettings;
       this._activity = recentEvents.map((ev) => ({
         type: ev.eventType,
         summary: `${ev.agentRole}${ev.modelId ? ` (${ev.modelId})` : ''}: ${ev.message}`,
@@ -98,14 +101,16 @@ class DashboardApp extends HTMLElement {
 
   async refreshActiveState() {
     try {
-      const [models, projects, harnessApprovals] = await Promise.all([
+      const [models, projects, harnessApprovals, approvalSettings] = await Promise.all([
         api.listModels(true),
         api.listProjects(),
-        api.listHarnessApprovals()
+        api.listHarnessApprovals(),
+        api.getHarnessApprovalSettings()
       ]);
       this._models = models;
       this._projects = projects;
       this._harnessApprovals = harnessApprovals || [];
+      this._approvalSettings = approvalSettings || this._approvalSettings;
       if (this._selectedProjectId && projects.some((p) => p.project.id === this._selectedProjectId)) {
         await this.loadProjectBlueprints(this._selectedProjectId, true);
       } else if (projects.length > 0) {
@@ -628,6 +633,66 @@ class DashboardApp extends HTMLElement {
           font-size: 11px;
           color: var(--text-muted);
         }
+        .harness-actions {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 6px;
+        }
+        .approval-btn {
+          border-radius: var(--radius-sm);
+          padding: 5px 10px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+          border: 1px solid var(--border-strong);
+          background: var(--bg-surface-elevated);
+          color: var(--text-primary);
+        }
+        .approval-btn:hover { background: var(--bg-surface-hover); }
+        .approval-btn.allow {
+          background: var(--btn-approve-bg);
+          border-color: var(--btn-approve-bg);
+          color: var(--btn-approve-text);
+        }
+        .approval-btn.allow:hover {
+          background: var(--btn-approve-hover);
+          border-color: var(--btn-approve-hover);
+        }
+        .approval-btn.allow-ws {
+          background: var(--accent-primary-bg);
+          border-color: var(--accent-primary-border);
+          color: var(--accent-primary);
+        }
+        .approval-btn.deny {
+          background: var(--accent-danger-bg);
+          border-color: var(--accent-danger-border);
+          color: var(--accent-danger);
+        }
+        .deny-reason-input {
+          padding: 4px 8px;
+          border-radius: var(--radius-sm);
+          border: 1px solid var(--border-strong);
+          background: var(--bg-surface-elevated);
+          color: var(--text-primary);
+          font-size: 11px;
+          width: 180px;
+        }
+        .header-toggle {
+          background: var(--bg-surface-elevated);
+          color: var(--text-secondary);
+          border: 1px solid var(--border-strong);
+          border-radius: var(--radius-sm);
+          padding: 5px 10px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .header-toggle.on {
+          background: var(--accent-success-bg);
+          border-color: var(--accent-success-border);
+          color: var(--accent-success);
+        }
         .toast {
           position: fixed;
           bottom: 18px;
@@ -746,6 +811,8 @@ class DashboardApp extends HTMLElement {
         <div class="status-bar">
           <span class="mcp-pill">MCP: ${escapeHtml(window.location.origin)}/mcp</span>
           <span class="sse-pill offline" id="sse-pill"><span class="sse-dot"></span><span id="sse-text">Connecting</span></span>
+          <button class="header-toggle on" id="approval-mode-toggle" title="Toggle interactive Allow/Deny approvals in this Web UI"></button>
+          <button class="header-toggle" id="clear-rules-btn" style="display:none;" title="Revoke all in-memory workspace session allow rules"></button>
           <button class="theme-btn" id="theme-toggle"></button>
         </div>
       </header>
@@ -760,6 +827,26 @@ class DashboardApp extends HTMLElement {
     `;
 
     this.shadowRoot.getElementById('theme-toggle').addEventListener('click', () => this.toggleTheme());
+    this.shadowRoot.getElementById('approval-mode-toggle').addEventListener('click', async () => {
+      try {
+        const next = !this._approvalSettings.interactiveEnabled;
+        this._approvalSettings = await api.updateHarnessApprovalSettings(next, this._approvalSettings.csrfToken);
+        this.showToast(next ? 'Web UI approvals enabled' : 'Web UI approvals paused — prompts will show in terminal', 'info');
+        this.syncHeader();
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+    this.shadowRoot.getElementById('clear-rules-btn').addEventListener('click', async () => {
+      try {
+        this._approvalSettings = await api.clearHarnessApprovalRules(this._approvalSettings.csrfToken);
+        this.showToast('Cleared all workspace session allow rules', 'info');
+        this.syncHeader();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
     this.syncHeader();
   }
 
@@ -767,9 +854,25 @@ class DashboardApp extends HTMLElement {
     const pill = this.shadowRoot.getElementById('sse-pill');
     const text = this.shadowRoot.getElementById('sse-text');
     const themeBtn = this.shadowRoot.getElementById('theme-toggle');
+    const modeBtn = this.shadowRoot.getElementById('approval-mode-toggle');
+    const rulesBtn = this.shadowRoot.getElementById('clear-rules-btn');
     if (pill && text) {
       pill.className = `sse-pill ${this._sseConnected ? 'live' : 'offline'}`;
       text.textContent = this._sseConnected ? 'Live SSE' : 'Reconnecting';
+    }
+    if (modeBtn) {
+      const enabled = Boolean(this._approvalSettings?.interactiveEnabled);
+      modeBtn.className = `header-toggle ${enabled ? 'on' : ''}`;
+      modeBtn.textContent = enabled ? 'Web approvals: ON' : 'Web approvals: OFF';
+    }
+    if (rulesBtn) {
+      const ruleCount = (this._approvalSettings?.sessionRules || []).length;
+      if (ruleCount > 0) {
+        rulesBtn.style.display = 'inline-block';
+        rulesBtn.textContent = `Clear ${ruleCount} allow rule${ruleCount === 1 ? '' : 's'}`;
+      } else {
+        rulesBtn.style.display = 'none';
+      }
     }
     if (themeBtn) {
       themeBtn.textContent = this._theme === 'dark' ? 'Switch to light' : 'Switch to dark';
@@ -777,6 +880,7 @@ class DashboardApp extends HTMLElement {
   }
 
   syncViews() {
+    this.syncHeader();
     const sidebar = this.shadowRoot.getElementById('sidebar');
     if (sidebar) {
       sidebar.data = { projects: this._projects, selectedProjectId: this._selectedProjectId };
@@ -826,6 +930,7 @@ class DashboardApp extends HTMLElement {
     const banner = document.createElement('div');
     banner.className = 'harness-approval-banner';
     const nowMs = Date.now();
+    const hasInteractive = this._harnessApprovals.some((item) => item.interactive);
     const rowsHtml = this._harnessApprovals.map((item) => {
       const startedMs = Date.parse(item.startedAt);
       const elapsedSec = Number.isNaN(startedMs) ? 0 : Math.max(0, Math.floor((nowMs - startedMs) / 1000));
@@ -837,6 +942,15 @@ class DashboardApp extends HTMLElement {
           ? 'File edit awaiting approval'
           : 'Command / tool awaiting approval';
       const workspaceName = item.workspacePath ? item.workspacePath.split('/').filter(Boolean).pop() : '';
+      const actionsHtml = item.interactive
+        ? `<div class="harness-actions">
+             <button class="approval-btn allow" data-decide-id="${escapeHtml(item.toolCallId)}" data-decision="ALLOW" data-allow-ws="false">Allow once</button>
+             ${workspaceName ? `<button class="approval-btn allow-ws" data-decide-id="${escapeHtml(item.toolCallId)}" data-decision="ALLOW" data-allow-ws="true" title="Allow all ${escapeHtml(item.toolName)} calls in ${escapeHtml(item.workspacePath)} for this dashboard session">Allow ${escapeHtml(item.toolName)} in ${escapeHtml(workspaceName)}</button>` : ''}
+             <input type="text" class="deny-reason-input" data-deny-reason="${escapeHtml(item.toolCallId)}" placeholder="Optional deny reason">
+             <button class="approval-btn deny" data-decide-id="${escapeHtml(item.toolCallId)}" data-decision="DENY" data-allow-ws="false">Deny</button>
+             <button class="approval-btn" data-decide-id="${escapeHtml(item.toolCallId)}" data-decision="ASK" data-allow-ws="false" title="Hand off to Antigravity terminal prompt">Terminal</button>
+           </div>`
+        : `<button class="attention-btn" data-dismiss-approval="${escapeHtml(item.toolCallId)}">Dismiss</button>`;
       return `
         <div class="harness-approval-row">
           <div class="harness-approval-meta">
@@ -844,21 +958,42 @@ class DashboardApp extends HTMLElement {
             <span class="harness-target">${escapeHtml(item.target || label)}</span>
             <span class="harness-sub">${escapeHtml(label)}${workspaceName ? ` · ${escapeHtml(workspaceName)}` : ''}${item.modelName ? ` · ${escapeHtml(item.modelName)}` : ''} · <span data-approval-started="${escapeHtml(item.startedAt)}">${escapeHtml(formatDuration(elapsedSec))}</span></span>
           </div>
-          <button class="attention-btn" data-dismiss-approval="${escapeHtml(item.toolCallId)}">Dismiss</button>
+          ${actionsHtml}
         </div>
       `;
     }).join('');
     banner.innerHTML = `
       <div class="harness-approval-head">
         <span class="pulse-dot"></span>
-        <span>Action needed in Antigravity (${this._harnessApprovals.length}) &mdash; approve or deny in your terminal</span>
+        <span>${hasInteractive ? `Approval needed in Antigravity (${this._harnessApprovals.length}) &mdash; approve or deny right here` : `Action needed in Antigravity (${this._harnessApprovals.length}) &mdash; approve or deny in your terminal`}</span>
       </div>
       ${rowsHtml}
     `;
+    banner.querySelectorAll('[data-decide-id]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.decideId;
+        const decision = btn.dataset.decision;
+        const allowForWorkspace = btn.dataset.allowWs === 'true';
+        const reasonInput = banner.querySelector(`[data-deny-reason="${CSS.escape(id)}"]`);
+        const reason = reasonInput ? reasonInput.value.trim() : '';
+        try {
+          await api.decideHarnessApproval(id, { decision, reason, allowForWorkspace }, this._approvalSettings.csrfToken);
+          const toastLabel = decision === 'ALLOW'
+            ? (allowForWorkspace ? 'Allowed and added session rule' : 'Approved tool call')
+            : decision === 'DENY'
+              ? 'Denied tool call'
+              : 'Deferred to terminal prompt';
+          this.showToast(toastLabel, decision === 'DENY' ? 'info' : 'success');
+          await this.refreshActiveState();
+        } catch (err) {
+          this.showToast(err.message, 'error');
+        }
+      });
+    });
     banner.querySelectorAll('[data-dismiss-approval]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
-          await api.dismissHarnessApproval(btn.dataset.dismissApproval);
+          await api.dismissHarnessApproval(btn.dataset.dismissApproval, this._approvalSettings.csrfToken);
           await this.refreshActiveState();
         } catch (err) {
           this.showToast(err.message, 'error');

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """
-Passive Antigravity lifecycle hook bridge for the local AI agent progress dashboard.
+Antigravity lifecycle hook bridge for the local AI agent progress dashboard.
 
-Listens to PreToolUse, PostToolUse, and Stop hook payloads on stdin and reports
-pending file edits or commands to http://127.0.0.1:8080/ui/api/harness/approvals
-so the dashboard highlights when Antigravity is waiting for user approval.
+Listens to PreToolUse, PostToolUse, and Stop hook payloads on stdin and connects
+to http://127.0.0.1:8080/ui/api/harness/approvals:
 
-Prints {"decision": "ask"} on PreToolUse (respecting Antigravity's Always Allow cache)
-and {} on PostToolUse/Stop, exiting 0 and failing open silently if the dashboard is
-not running.
+- On PreToolUse (interactive mode, default): long-polls /wait so you can click
+  Allow, Allow in workspace (session), Deny, or Terminal directly in the Web UI.
+  When no browser is open or Web approvals are toggled OFF, the dashboard returns
+  {"decision": "ask"} immediately (<5ms) so Antigravity prompts in the terminal.
+- Set AI_DASHBOARD_INTERACTIVE=0 for passive banner-only mode.
+- Always fails open to {"decision": "ask"} on PreToolUse (and {} on PostToolUse
+  or Stop) if the dashboard is offline or unreachable.
 """
 
 import json
@@ -17,6 +20,11 @@ import sys
 import urllib.request
 
 BASE_URL = os.environ.get("AI_DASHBOARD_URL", "http://127.0.0.1:8080").rstrip("/")
+INTERACTIVE = os.environ.get("AI_DASHBOARD_INTERACTIVE", "1").strip().lower() not in ("0", "false", "no")
+try:
+    WAIT_SECONDS = max(5, min(300, int(os.environ.get("AI_DASHBOARD_WAIT_SECONDS", "120"))))
+except ValueError:
+    WAIT_SECONDS = 120
 
 
 def extract_target(tool_name: str, args: dict) -> str:
@@ -48,21 +56,23 @@ def extract_target(tool_name: str, args: dict) -> str:
     return tool_name
 
 
-def post_json(path: str, payload: dict) -> None:
+def post_json(path: str, payload: dict, timeout_seconds: float) -> dict:
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         f"{BASE_URL}{path}",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=1.0) as resp:
-        resp.read()
+    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        body = resp.read().decode("utf-8").strip()
+        return json.loads(body) if body else {}
 
 
 def main() -> None:
     hook_name = ""
     tool_name = ""
+    decision_payload = None
     try:
         raw = sys.stdin.read()
         if not raw.strip():
@@ -83,28 +93,44 @@ def main() -> None:
 
         if hook_name == "PreToolUse" and tool_call_id and tool_name:
             target = extract_target(tool_name, tool_call.get("args") or {})
-            post_json(
-                "/ui/api/harness/approvals/start",
-                {
-                    "toolCallId": tool_call_id,
-                    "conversationId": conversation_id,
-                    "toolName": tool_name,
-                    "target": target,
-                    "workspacePath": workspace_path,
-                    "modelName": model_name,
-                },
-            )
+            payload = {
+                "toolCallId": tool_call_id,
+                "conversationId": conversation_id,
+                "toolName": tool_name,
+                "target": target,
+                "workspacePath": workspace_path,
+                "modelName": model_name,
+                "waitSeconds": WAIT_SECONDS,
+            }
+            if tool_name == "ask_question" or not INTERACTIVE:
+                post_json("/ui/api/harness/approvals/start", payload, timeout_seconds=1.5)
+            else:
+                result = post_json(
+                    "/ui/api/harness/approvals/wait",
+                    payload,
+                    timeout_seconds=float(WAIT_SECONDS + 5),
+                )
+                decision = str(result.get("decision", "")).strip().lower()
+                if decision in ("allow", "deny", "ask"):
+                    out = {"decision": decision}
+                    reason = str(result.get("reason", "")).strip()
+                    if reason:
+                        out["reason"] = reason
+                    decision_payload = out
         elif hook_name == "PostToolUse" and tool_call_id:
-            post_json("/ui/api/harness/approvals/end", {"toolCallId": tool_call_id})
+            post_json("/ui/api/harness/approvals/end", {"toolCallId": tool_call_id}, timeout_seconds=1.5)
         elif hook_name == "Stop" and conversation_id:
-            post_json("/ui/api/harness/approvals/end", {"conversationId": conversation_id})
+            post_json("/ui/api/harness/approvals/end", {"conversationId": conversation_id}, timeout_seconds=1.5)
     except Exception:
-        # Fail open silently so hooks never interfere with Antigravity execution.
+        # Fail open cleanly so hooks never break Antigravity execution.
         pass
+
     if hook_name == "PreToolUse":
-        # ask_question is itself a user prompt; allow it without double-prompting.
-        decision = "allow" if tool_name == "ask_question" else "ask"
-        print(json.dumps({"decision": decision}))
+        if decision_payload is not None:
+            print(json.dumps(decision_payload))
+        else:
+            fallback = "allow" if tool_name == "ask_question" else "ask"
+            print(json.dumps({"decision": fallback}))
     else:
         print("{}")
 

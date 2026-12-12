@@ -91,9 +91,9 @@ mkdir -p ~/.gemini/config/skills
 ln -s /path/to/ai-dashboard/.agents/skills/ai-dashboard ~/.gemini/config/skills/ai-dashboard
 ```
 
-### 3. (Optional) Show Antigravity file-edit permission prompts in the dashboard UI
+### 3. (Optional) Approve or deny Antigravity file edits and commands from the dashboard UI
 
-When Antigravity pauses mid-tool-call waiting for you to allow a file edit (`edit_file` / `write_file`) or command (`run_command`), the agent itself cannot invoke an MCP tool. To surface those pending prompts live in the dashboard (with a pulsing **Action needed in Antigravity** banner and a `(!)` browser tab indicator), register the included passive hook script [scripts/antigravity-hook-bridge.py](scripts/antigravity-hook-bridge.py) in `~/.gemini/config/hooks.json`:
+When Antigravity is about to run a file edit (`replace_file_content`, `multi_replace_file_content`, `write_to_file`, `edit_file`, `write_file`) or command (`run_command`), you can approve, deny, or defer it directly from the browser dashboard (with a pulsing banner and a `(!)` browser tab indicator). Register the included hook script [scripts/antigravity-hook-bridge.py](scripts/antigravity-hook-bridge.py) in `~/.gemini/config/hooks.json`:
 
 ```json
 {
@@ -105,7 +105,7 @@ When Antigravity pauses mid-tool-call waiting for you to allow a file edit (`edi
           {
             "type": "command",
             "command": "python3 /path/to/ai-dashboard/scripts/antigravity-hook-bridge.py",
-            "timeout": 5
+            "timeout": 130
           }
         ]
       }
@@ -133,7 +133,12 @@ When Antigravity pauses mid-tool-call waiting for you to allow a file edit (`edi
 }
 ```
 
-The hook returns `{"decision": "ask"}` on `PreToolUse` (respecting Antigravity's "Always Allow" cache) and `{}` on `PostToolUse`/`Stop`, failing open silently if the dashboard is not running. The `"timeout": 5` setting applies only to the brief localhost HTTP notification (typically ~30ms), not to how long you have to approve a prompt in Antigravity. Instant auto-approved edits finish within the 1.5-second grace window (`dashboard.approval-grace-ms`) and do not flicker in the UI. If you run the dashboard on a non-default port, set `AI_DASHBOARD_URL` in your environment (defaults to `http://127.0.0.1:8080`). Start a new Antigravity session after editing `~/.gemini/config/hooks.json` so the hooks take effect.
+How interactive Web UI approvals work:
+
+- **Automatic terminal fallback**: When no browser tab is connected over SSE—or when you click **Web approvals: OFF** in the dashboard header—the server returns `{"decision": "ask"}` immediately (`< 5ms`) so Antigravity prompts you in the terminal as usual.
+- **Approve or deny from the browser**: When connected, the top banner lets you click **Allow once**, **Allow \<tool\> in \<workspace\>** (adds an ephemeral in-memory rule for this dashboard session, revocable anytime via **Clear allow rules**), **Deny** (with an optional reason), or **Terminal** (hands off to the CLI prompt).
+- **Timeout & safety**: `PreToolUse` waits up to `120s` (configurable via `AI_DASHBOARD_WAIT_SECONDS`, with `"timeout": 130` in `hooks.json` so the hook always returns cleanly), then falls back to `{"decision": "ask"}` in the terminal. Browser decision endpoints validate a per-startup `X-Dashboard-Token` CSRF header plus same-origin `Origin`/`Sec-Fetch-Site` checks, and Antigravity's own sandbox and organization policies remain fail-closed.
+- **Passive-only mode & custom URL**: Set `AI_DASHBOARD_INTERACTIVE=0` for banner-only tracking without waiting, or set `AI_DASHBOARD_URL` if running on a non-default port (defaults to `http://127.0.0.1:8080`). Start a new Antigravity session after editing `~/.gemini/config/hooks.json` so the hooks take effect.
 
 ### 4. Start a session from another project directory
 

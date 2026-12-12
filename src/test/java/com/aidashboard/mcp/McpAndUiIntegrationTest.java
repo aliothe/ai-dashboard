@@ -234,24 +234,47 @@ class McpAndUiIntegrationTest
         final JsonNode uiTelemetry = MAPPER.readTree( uiTelemetryResp.asString() );
         assertTrue( uiTelemetry.isArray() && uiTelemetry.size() >= 2 );
 
-        // 11. Verify passive harness approval hook endpoints record and clear pending file-edit approvals
-        final String toolCallId = "tool-" + java.util.UUID.randomUUID();
+        // 11. Verify harness approval hook endpoints, CSRF guard, and instant ASK fallback when no SSE browser is connected
+        final Response settingsResp = RestAssured.given()
+                .get( "/ui/api/harness/approvals/settings" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .response();
+        final String csrfToken = MAPPER.readTree( settingsResp.asString() ).path( "csrfToken" ).asText();
+        assertFalse( csrfToken.isBlank() );
+
+        // Decision endpoint rejects missing/invalid CSRF token with 403
         RestAssured.given()
+                .contentType( "application/json" )
+                .body( MAPPER.writeValueAsString( Map.of( "decision", "ALLOW" ) ) )
+                .post( "/ui/api/harness/approvals/tool-missing-token/decide" )
+                .then()
+                .statusCode( 403 );
+
+        // Wait endpoint falls back immediately to 'ask' when no browser SSE subscriber is connected
+        final String toolCallId = "tool-" + java.util.UUID.randomUUID();
+        final Response waitResp = RestAssured.given()
                 .contentType( "application/json" )
                 .body( MAPPER.writeValueAsString( Map.of(
                         "toolCallId", toolCallId,
                         "conversationId", "conv-test",
-                        "toolName", "edit_file",
+                        "toolName", "replace_file_content",
                         "target", "/repo/src/main.cpp",
                         "workspacePath", "/repo",
-                        "modelName", "gemini-4-neon-high" ) ) )
-                .post( "/ui/api/harness/approvals/start" )
+                        "modelName", "gemini-4-neon-high",
+                        "waitSeconds", 5 ) ) )
+                .post( "/ui/api/harness/approvals/wait" )
                 .then()
-                .statusCode( 200 );
+                .statusCode( 200 )
+                .extract()
+                .response();
+        assertEquals( "ask", MAPPER.readTree( waitResp.asString() ).path( "decision" ).asText() );
+
+        // Dismiss succeeds with valid CSRF token
         RestAssured.given()
-                .contentType( "application/json" )
-                .body( MAPPER.writeValueAsString( Map.of( "toolCallId", toolCallId ) ) )
-                .post( "/ui/api/harness/approvals/end" )
+                .header( "X-Dashboard-Token", csrfToken )
+                .delete( "/ui/api/harness/approvals/" + toolCallId )
                 .then()
                 .statusCode( 200 );
     }

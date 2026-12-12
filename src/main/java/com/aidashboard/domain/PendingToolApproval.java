@@ -11,11 +11,12 @@ import java.util.Objects;
  *
  * @param toolCallId unique identifier of the pending tool call
  * @param conversationId harness conversation identifier
- * @param toolName tool name (for example, {@code "edit_file"}, {@code "write_file"}, or {@code "run_command"})
+ * @param toolName tool name (for example, {@code "replace_file_content"}, {@code "write_to_file"}, or {@code "run_command"})
  * @param target human-readable target summary (for example, file path or command snippet)
  * @param workspacePath workspace directory reported by the harness
  * @param modelName model identifier reported by the harness
  * @param startedAt UTC instant when {@code PreToolUse} was received
+ * @param interactive {@code true} when the harness hook is actively waiting for an Allow/Deny decision from the Web UI
  */
 public record PendingToolApproval(
         String toolCallId,
@@ -24,7 +25,8 @@ public record PendingToolApproval(
         String target,
         String workspacePath,
         String modelName,
-        Instant startedAt )
+        Instant startedAt,
+        boolean interactive )
 {
     public PendingToolApproval
     {

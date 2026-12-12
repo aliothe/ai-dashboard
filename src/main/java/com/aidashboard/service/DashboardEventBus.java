@@ -45,4 +45,11 @@ public final class DashboardEventBus implements DashboardEventPublisher
             emitter.onTermination( () -> subscribers.remove( emitter ) );
         } );
     }
+
+    @Override
+    public int activeSubscriberCount()
+    {
+        subscribers.removeIf( MultiEmitter::isCancelled );
+        return subscribers.size();
+    }
 }
