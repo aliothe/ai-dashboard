@@ -1,13 +1,15 @@
 package com.aidashboard.service
 
-import com.aidashboard.domain.AgentRole
-import com.aidashboard.domain.BlockedReason
-import com.aidashboard.domain.BlueprintId
-import com.aidashboard.domain.Priority
-import com.aidashboard.domain.Task
-import com.aidashboard.domain.TaskEvent
-import com.aidashboard.domain.TaskStatus
+import se.acme.aidashboard.domain.AgentRole
+import se.acme.aidashboard.domain.BlockedReason
+import se.acme.aidashboard.domain.BlueprintId
+import se.acme.aidashboard.domain.Priority
+import se.acme.aidashboard.domain.Task
+import se.acme.aidashboard.domain.TaskEvent
+import se.acme.aidashboard.domain.TaskStatus
 import com.aidashboard.support.SqliteTestHarness
+import se.acme.aidashboard.service.ProjectService
+import se.acme.aidashboard.service.TaskWorkflowService
 import spock.lang.Specification
 import spock.lang.TempDir
 

@@ -1,12 +1,13 @@
 package com.aidashboard.service
 
-import com.aidashboard.domain.AgentRole
-import com.aidashboard.domain.BlueprintId
-import com.aidashboard.domain.BlueprintNotActiveException
-import com.aidashboard.domain.BlueprintStatus
-import com.aidashboard.domain.Priority
-import com.aidashboard.domain.Task
+import se.acme.aidashboard.domain.AgentRole
+import se.acme.aidashboard.domain.BlueprintId
+import se.acme.aidashboard.domain.BlueprintNotActiveException
+import se.acme.aidashboard.domain.BlueprintStatus
+import se.acme.aidashboard.domain.Priority
+import se.acme.aidashboard.domain.Task
 import com.aidashboard.support.SqliteTestHarness
+import se.acme.aidashboard.service.ProjectService
 import spock.lang.Specification
 import spock.lang.TempDir
 

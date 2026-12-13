@@ -1,19 +1,20 @@
 package com.aidashboard.core
 
-import com.aidashboard.domain.AgentRole
-import com.aidashboard.domain.BlockedReason
-import com.aidashboard.domain.Blueprint
-import com.aidashboard.domain.BlueprintId
-import com.aidashboard.domain.BlueprintSnapshot
-import com.aidashboard.domain.BlueprintStatus
-import com.aidashboard.domain.DomainValidationException
-import com.aidashboard.domain.Priority
-import com.aidashboard.domain.PriorityGateBlockedException
-import com.aidashboard.domain.ProjectId
-import com.aidashboard.domain.Task
-import com.aidashboard.domain.TaskId
-import com.aidashboard.domain.TaskStatus
-import com.aidashboard.domain.TeamConfig
+import se.acme.aidashboard.core.PriorityGatePolicy
+import se.acme.aidashboard.domain.AgentRole
+import se.acme.aidashboard.domain.BlockedReason
+import se.acme.aidashboard.domain.Blueprint
+import se.acme.aidashboard.domain.BlueprintId
+import se.acme.aidashboard.domain.BlueprintSnapshot
+import se.acme.aidashboard.domain.BlueprintStatus
+import se.acme.aidashboard.domain.DomainValidationException
+import se.acme.aidashboard.domain.Priority
+import se.acme.aidashboard.domain.PriorityGateBlockedException
+import se.acme.aidashboard.domain.ProjectId
+import se.acme.aidashboard.domain.Task
+import se.acme.aidashboard.domain.TaskId
+import se.acme.aidashboard.domain.TaskStatus
+import se.acme.aidashboard.domain.TeamConfig
 import spock.lang.Specification
 import spock.lang.Unroll
 

@@ -1,11 +1,13 @@
 package com.aidashboard.service
 
-import com.aidashboard.domain.ApprovalResolution
-import com.aidashboard.domain.DashboardEvent
-import com.aidashboard.domain.HarnessApprovalDecision
-import com.aidashboard.domain.PendingToolApproval
+import se.acme.aidashboard.domain.ApprovalResolution
+import se.acme.aidashboard.domain.DashboardEvent
+import se.acme.aidashboard.domain.HarnessApprovalDecision
+import se.acme.aidashboard.domain.PendingToolApproval
 import io.smallrye.mutiny.Multi
 import io.smallrye.mutiny.Uni
+import se.acme.aidashboard.service.DashboardEventPublisher
+import se.acme.aidashboard.service.HarnessApprovalService
 import spock.lang.Specification
 
 import java.time.Clock

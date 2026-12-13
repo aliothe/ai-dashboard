@@ -1,18 +1,19 @@
 package com.aidashboard.core
 
-import com.aidashboard.domain.BlockedReason
-import com.aidashboard.domain.Blueprint
-import com.aidashboard.domain.BlueprintAttentionSummary
-import com.aidashboard.domain.BlueprintId
-import com.aidashboard.domain.BlueprintStatus
-import com.aidashboard.domain.ModelTelemetry
-import com.aidashboard.domain.Priority
-import com.aidashboard.domain.ProjectId
-import com.aidashboard.domain.Task
-import com.aidashboard.domain.TaskEvent
-import com.aidashboard.domain.TaskEvidence
-import com.aidashboard.domain.TaskId
-import com.aidashboard.domain.TaskStatus
+import se.acme.aidashboard.core.ObservabilityPolicy
+import se.acme.aidashboard.domain.BlockedReason
+import se.acme.aidashboard.domain.Blueprint
+import se.acme.aidashboard.domain.BlueprintAttentionSummary
+import se.acme.aidashboard.domain.BlueprintId
+import se.acme.aidashboard.domain.BlueprintStatus
+import se.acme.aidashboard.domain.ModelTelemetry
+import se.acme.aidashboard.domain.Priority
+import se.acme.aidashboard.domain.ProjectId
+import se.acme.aidashboard.domain.Task
+import se.acme.aidashboard.domain.TaskEvent
+import se.acme.aidashboard.domain.TaskEvidence
+import se.acme.aidashboard.domain.TaskId
+import se.acme.aidashboard.domain.TaskStatus
 import spock.lang.Specification
 
 import java.time.Duration

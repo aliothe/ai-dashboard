@@ -1,12 +1,14 @@
 package com.aidashboard.service
 
-import com.aidashboard.domain.AgentRole
-import com.aidashboard.domain.Blueprint
-import com.aidashboard.domain.DomainValidationException
-import com.aidashboard.domain.Priority
-import com.aidashboard.domain.TeamConfig
-import com.aidashboard.domain.UnauthorizedModelRoleException
+import se.acme.aidashboard.domain.AgentRole
+import se.acme.aidashboard.domain.Blueprint
+import se.acme.aidashboard.domain.DomainValidationException
+import se.acme.aidashboard.domain.Priority
+import se.acme.aidashboard.domain.TeamConfig
+import se.acme.aidashboard.domain.UnauthorizedModelRoleException
 import com.aidashboard.support.SqliteTestHarness
+import se.acme.aidashboard.service.ModelCatalogService
+import se.acme.aidashboard.service.ProjectService
 import spock.lang.Specification
 import spock.lang.TempDir
 
