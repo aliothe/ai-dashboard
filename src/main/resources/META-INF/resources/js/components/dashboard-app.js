@@ -3,10 +3,14 @@ import { DashboardEventClient } from '../event-store.js';
 import { escapeHtml, formatDuration } from '../utils.js';
 
 const THEME_STORAGE_KEY = 'ai-dashboard-theme';
+const LAST_PROJECT_STORAGE_KEY = 'ai-dashboard-last-project';
+const LAST_BLUEPRINTS_STORAGE_KEY = 'ai-dashboard-last-blueprints';
 const BASE_DOCUMENT_TITLE = 'AI Agent Progress Dashboard';
+const SSE_REFRESH_DEBOUNCE_MS = 150;
 
 /**
- * Top-level shell managing state, dark-mode default theme, live SSE updates, modals, and dashboard layout.
+ * Top-level shell managing state, dark-mode default theme, live SSE updates, URL/localStorage persistence,
+ * multi-blueprint navigation, modals, and in-place dashboard rendering.
  */
 class DashboardApp extends HTMLElement {
   constructor() {
@@ -14,11 +18,16 @@ class DashboardApp extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this._models = [];
     this._projects = [];
-    this._blueprints = [];
+    this._blueprintSummaries = [];
     this._selectedProjectId = null;
     this._selectedBlueprintId = null;
+    this._lastBlueprintByProject = this._loadLastBlueprintMap();
     this._snapshot = null;
+    this._blueprintTeamDetails = null;
     this._telemetry = [];
+    this._telemetryScope = 'BLUEPRINT';
+    this._activityScope = 'ALL';
+    this._showArchived = false;
     this._selectedTask = null;
     this._selectedTaskEvents = [];
     this._activity = [];
@@ -30,77 +39,195 @@ class DashboardApp extends HTMLElement {
     this._toast = null;
     this._toastTimer = null;
     this._modal = null;
-    this._theme = localStorage.getItem(THEME_STORAGE_KEY) || 'dark';
+    this._requestSeq = 0;
+    this._telemetrySeq = 0;
+    this._activitySeq = 0;
+    this._pendingProjectId = null;
+    this._pendingBlueprintId = null;
+    this._refreshTimer = null;
+    this._theme = this._safeGetStorage(THEME_STORAGE_KEY) || 'dark';
     this._eventClient = new DashboardEventClient();
+    this._onPopState = () => this._handlePopState();
   }
 
   connectedCallback() {
     document.documentElement.dataset.theme = this._theme;
     this.renderShell();
     this._bindEvents();
+    window.addEventListener('popstate', this._onPopState);
     this._eventClient.connect();
     this.loadInitialData();
   }
 
   disconnectedCallback() {
+    window.removeEventListener('popstate', this._onPopState);
     this._eventClient.disconnect();
     clearInterval(this._approvalTicker);
+    clearTimeout(this._refreshTimer);
+    clearTimeout(this._toastTimer);
+  }
+
+  _safeGetStorage(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  _safeSetStorage(key, value) {
+    try {
+      if (value === null || value === undefined) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, value);
+      }
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }
+
+  _loadLastBlueprintMap() {
+    const raw = this._safeGetStorage(LAST_BLUEPRINTS_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  _readUrlSelection() {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      projectId: params.get('project') || null,
+      blueprintId: params.get('blueprint') || null
+    };
+  }
+
+  _rememberSelection(projectId, blueprintId) {
+    if (projectId) {
+      this._safeSetStorage(LAST_PROJECT_STORAGE_KEY, projectId);
+      if (blueprintId) {
+        this._lastBlueprintByProject[projectId] = blueprintId;
+        this._safeSetStorage(LAST_BLUEPRINTS_STORAGE_KEY, JSON.stringify(this._lastBlueprintByProject));
+      }
+    }
+    const url = new URL(window.location.href);
+    if (projectId) {
+      url.searchParams.set('project', projectId);
+    } else {
+      url.searchParams.delete('project');
+    }
+    if (blueprintId) {
+      url.searchParams.set('blueprint', blueprintId);
+    } else {
+      url.searchParams.delete('blueprint');
+    }
+    const nextSearch = url.searchParams.toString();
+    const currentSearch = window.location.search.replace(/^\?/, '');
+    if (nextSearch !== currentSearch) {
+      const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }
+
+  _resolveBlueprintId(projectId, summaries, preferredBlueprintId = null) {
+    if (!summaries || summaries.length === 0) {
+      return null;
+    }
+    const hasId = (id) => Boolean(id) && summaries.some((bs) => bs.blueprint.id === id);
+    if (hasId(preferredBlueprintId)) {
+      return preferredBlueprintId;
+    }
+    const remembered = this._lastBlueprintByProject[projectId];
+    if (remembered && summaries.some((bs) => bs.blueprint.id === remembered && bs.blueprint.status !== 'ARCHIVED')) {
+      return remembered;
+    }
+    const nonArchivedDefault = summaries.find((bs) => bs.blueprint.defaultBlueprint && bs.blueprint.status !== 'ARCHIVED');
+    if (nonArchivedDefault) {
+      return nonArchivedDefault.blueprint.id;
+    }
+    const statusPriority = ['ACTIVE', 'DRAFT', 'PAUSED'];
+    for (const status of statusPriority) {
+      const match = summaries.find((bs) => bs.blueprint.status === status);
+      if (match) {
+        return match.blueprint.id;
+      }
+    }
+    const firstNonArchived = summaries.find((bs) => bs.blueprint.status !== 'ARCHIVED');
+    if (firstNonArchived) {
+      return firstNonArchived.blueprint.id;
+    }
+    return summaries[0].blueprint.id;
+  }
+
+  _formatTaskEvents(events) {
+    return (events || []).map((ev) => ({
+      type: ev.eventType,
+      summary: `${ev.agentRole}${ev.modelId ? ` (${ev.modelId})` : ''}: ${ev.message}`,
+      timestamp: ev.createdAt,
+      kind: this._classifyEvent(ev.eventType)
+    }));
+  }
+
+  async _fetchScopedActivity(projectId, blueprintId) {
+    if (this._activityScope === 'BLUEPRINT' && blueprintId) {
+      return this._formatTaskEvents(await api.getActivity({ limit: 40, blueprintId }));
+    }
+    if (this._activityScope === 'PROJECT' && projectId) {
+      return this._formatTaskEvents(await api.getActivity({ limit: 40, projectId }));
+    }
+    return this._formatTaskEvents(await api.getActivity({ limit: 40 }));
+  }
+
+  async _fetchScopedTelemetry(projectId, blueprintId) {
+    if (!projectId) {
+      return [];
+    }
+    if (this._telemetryScope === 'BLUEPRINT' && blueprintId) {
+      return api.getBlueprintTelemetry(blueprintId);
+    }
+    return api.getProjectTelemetry(projectId);
+  }
+
+  async _loadProjectAndBlueprint(projectId, preferredBlueprintId, seq, { reloadActivity = false } = {}) {
+    const summaries = await api.listBlueprintSummaries(projectId);
+    if (seq !== this._requestSeq) {
+      return false;
+    }
+    const resolvedBlueprintId = this._resolveBlueprintId(projectId, summaries, preferredBlueprintId);
+    const telSeq = ++this._telemetrySeq;
+    const actSeq = reloadActivity ? ++this._activitySeq : null;
+    const [snapshot, teamDetails, telemetry, activity] = await Promise.all([
+      resolvedBlueprintId ? api.getBlueprintSnapshot(resolvedBlueprintId) : Promise.resolve(null),
+      resolvedBlueprintId ? api.getBlueprintTeam(resolvedBlueprintId) : Promise.resolve(null),
+      this._fetchScopedTelemetry(projectId, resolvedBlueprintId),
+      reloadActivity ? this._fetchScopedActivity(projectId, resolvedBlueprintId) : Promise.resolve(null)
+    ]);
+    if (seq !== this._requestSeq) {
+      return false;
+    }
+    this._selectedProjectId = projectId;
+    this._selectedBlueprintId = resolvedBlueprintId;
+    this._blueprintSummaries = summaries;
+    this._snapshot = snapshot;
+    this._blueprintTeamDetails = teamDetails;
+    if (telSeq === this._telemetrySeq) {
+      this._telemetry = telemetry || [];
+    }
+    if (activity !== null && actSeq === this._activitySeq) {
+      this._activity = activity;
+    }
+    this._rememberSelection(projectId, resolvedBlueprintId);
+    return true;
   }
 
   async loadInitialData() {
-    try {
-      const [models, projects, recentEvents, harnessApprovals, approvalSettings] = await Promise.all([
-        api.listModels(true),
-        api.listProjects(),
-        api.getRecentActivity(35),
-        api.listHarnessApprovals(),
-        api.getHarnessApprovalSettings()
-      ]);
-      this._models = models;
-      this._projects = projects;
-      this._harnessApprovals = harnessApprovals || [];
-      this._approvalSettings = approvalSettings || this._approvalSettings;
-      this._activity = recentEvents.map((ev) => ({
-        type: ev.eventType,
-        summary: `${ev.agentRole}${ev.modelId ? ` (${ev.modelId})` : ''}: ${ev.message}`,
-        timestamp: ev.createdAt,
-        kind: this._classifyEvent(ev.eventType)
-      }));
-
-      if (!this._selectedProjectId && projects.length > 0) {
-        this._selectedProjectId = projects[0].project.id;
-      }
-      if (this._selectedProjectId) {
-        await this.loadProjectBlueprints(this._selectedProjectId, true);
-      } else {
-        this._blueprints = [];
-        this._snapshot = null;
-      }
-      this.syncViews();
-    } catch (err) {
-      this.showToast(err.message, 'error');
-    }
-  }
-
-  async loadProjectBlueprints(projectId, keepBlueprintIfPresent = false) {
-    const [blueprints, telemetry] = await Promise.all([
-      api.listBlueprints(projectId),
-      api.getProjectTelemetry(projectId)
-    ]);
-    this._blueprints = blueprints;
-    this._telemetry = telemetry;
-    const matchesExisting = keepBlueprintIfPresent && this._blueprints.some((b) => b.id === this._selectedBlueprintId);
-    if (!matchesExisting) {
-      this._selectedBlueprintId = this._blueprints.length > 0 ? this._blueprints[0].id : null;
-    }
-    if (this._selectedBlueprintId) {
-      this._snapshot = await api.getBlueprintSnapshot(this._selectedBlueprintId);
-    } else {
-      this._snapshot = null;
-    }
-  }
-
-  async refreshActiveState() {
+    const seq = ++this._requestSeq;
     try {
       const [models, projects, harnessApprovals, approvalSettings] = await Promise.all([
         api.listModels(true),
@@ -108,28 +235,242 @@ class DashboardApp extends HTMLElement {
         api.listHarnessApprovals(),
         api.getHarnessApprovalSettings()
       ]);
+      if (seq !== this._requestSeq) {
+        return;
+      }
       this._models = models;
       this._projects = projects;
       this._harnessApprovals = harnessApprovals || [];
       this._approvalSettings = approvalSettings || this._approvalSettings;
-      if (this._selectedProjectId && projects.some((p) => p.project.id === this._selectedProjectId)) {
-        await this.loadProjectBlueprints(this._selectedProjectId, true);
-      } else if (projects.length > 0) {
-        this._selectedProjectId = projects[0].project.id;
-        await this.loadProjectBlueprints(this._selectedProjectId, false);
-      }
-      if (this._selectedTask) {
-        const allTasks = (this._snapshot?.tiers || []).flatMap((tier) => tier.tasks);
-        const refreshedTask = allTasks.find((t) => t.id === this._selectedTask.id);
-        if (refreshedTask) {
-          this._selectedTask = refreshedTask;
-          this._selectedTaskEvents = await api.getTaskEvents(refreshedTask.id);
+
+      const urlSel = this._readUrlSelection();
+      const storedProjectId = this._safeGetStorage(LAST_PROJECT_STORAGE_KEY);
+      let initialProjectId = null;
+      let preferredBlueprintId = urlSel.blueprintId;
+
+      if (urlSel.projectId && projects.some((p) => p.project.id === urlSel.projectId)) {
+        initialProjectId = urlSel.projectId;
+      } else if (urlSel.blueprintId) {
+        const owner = projects.find((p) => (p.blueprints || []).some((bs) => bs.blueprint.id === urlSel.blueprintId));
+        if (owner) {
+          initialProjectId = owner.project.id;
         }
+      }
+      if (!initialProjectId && storedProjectId && projects.some((p) => p.project.id === storedProjectId)) {
+        initialProjectId = storedProjectId;
+      }
+      if (!initialProjectId && projects.length > 0) {
+        initialProjectId = projects[0].project.id;
+      }
+
+      if (initialProjectId) {
+        const applied = await this._loadProjectAndBlueprint(initialProjectId, preferredBlueprintId, seq, { reloadActivity: true });
+        if (!applied) {
+          return;
+        }
+      } else {
+        this._selectedProjectId = null;
+        this._selectedBlueprintId = null;
+        this._blueprintSummaries = [];
+        this._snapshot = null;
+        this._blueprintTeamDetails = null;
+        this._telemetry = [];
+        this._activity = await this._fetchScopedActivity(null, null);
+        if (seq !== this._requestSeq) {
+          return;
+        }
+        this._rememberSelection(null, null);
       }
       this.syncViews();
     } catch (err) {
       this.showToast(err.message, 'error');
     }
+  }
+
+  _cancelScheduledRefresh() {
+    clearTimeout(this._refreshTimer);
+    this._refreshTimer = null;
+  }
+
+  _scheduleRefresh() {
+    clearTimeout(this._refreshTimer);
+    this._refreshTimer = setTimeout(() => {
+      this._refreshTimer = null;
+      this.refreshActiveState();
+    }, SSE_REFRESH_DEBOUNCE_MS);
+  }
+
+  async refreshActiveState(preferredBlueprintId = null, { reloadActivity = false } = {}) {
+    this._cancelScheduledRefresh();
+    const seq = ++this._requestSeq;
+    const requestedProjectId = this._pendingProjectId || this._selectedProjectId;
+    const requestedBlueprintId = preferredBlueprintId
+      || this._pendingBlueprintId
+      || (requestedProjectId === this._selectedProjectId ? this._selectedBlueprintId : null);
+    try {
+      const [models, projects, harnessApprovals, approvalSettings] = await Promise.all([
+        api.listModels(true),
+        api.listProjects(),
+        api.listHarnessApprovals(),
+        api.getHarnessApprovalSettings()
+      ]);
+      if (seq !== this._requestSeq) {
+        return;
+      }
+      this._models = models;
+      this._projects = projects;
+      this._harnessApprovals = harnessApprovals || [];
+      this._approvalSettings = approvalSettings || this._approvalSettings;
+
+      let targetProjectId = requestedProjectId;
+      if (!targetProjectId || !projects.some((p) => p.project.id === targetProjectId)) {
+        targetProjectId = projects.length > 0 ? projects[0].project.id : null;
+      }
+
+      if (targetProjectId) {
+        const keepBpId = targetProjectId === requestedProjectId ? requestedBlueprintId : null;
+        const applied = await this._loadProjectAndBlueprint(targetProjectId, keepBpId, seq, { reloadActivity });
+        if (!applied) {
+          return;
+        }
+      } else {
+        this._selectedProjectId = null;
+        this._selectedBlueprintId = null;
+        this._blueprintSummaries = [];
+        this._snapshot = null;
+        this._blueprintTeamDetails = null;
+        this._telemetry = [];
+        this._rememberSelection(null, null);
+      }
+
+      if (this._selectedTask) {
+        const allTasks = (this._snapshot?.tiers || []).flatMap((tier) => tier.tasks);
+        const refreshedTask = allTasks.find((t) => t.id === this._selectedTask.id);
+        if (refreshedTask) {
+          const events = await api.getTaskEvents(refreshedTask.id);
+          if (seq !== this._requestSeq) {
+            return;
+          }
+          this._selectedTask = refreshedTask;
+          this._selectedTaskEvents = events;
+        } else {
+          this._selectedTask = null;
+          this._selectedTaskEvents = [];
+        }
+      }
+      this._pendingProjectId = null;
+      this._pendingBlueprintId = null;
+      this.syncViews();
+    } catch (err) {
+      if (seq === this._requestSeq) {
+        this._pendingProjectId = null;
+        this._pendingBlueprintId = null;
+      }
+      this.showToast(err.message, 'error');
+    }
+  }
+
+  async _selectProjectAndBlueprint(projectId, blueprintId = null) {
+    this._cancelScheduledRefresh();
+    const seq = ++this._requestSeq;
+    this._pendingProjectId = projectId;
+    this._pendingBlueprintId = blueprintId;
+    try {
+      this._selectedTask = null;
+      this._selectedTaskEvents = [];
+      const applied = await this._loadProjectAndBlueprint(projectId, blueprintId, seq, {
+        reloadActivity: this._activityScope !== 'ALL'
+      });
+      if (!applied) {
+        return;
+      }
+      this._pendingProjectId = null;
+      this._pendingBlueprintId = null;
+      this.syncViews();
+    } catch (err) {
+      if (seq === this._requestSeq) {
+        this._pendingProjectId = null;
+        this._pendingBlueprintId = null;
+      }
+      this.showToast(err.message, 'error');
+    }
+  }
+
+  async _selectBlueprintInCurrentProject(blueprintId) {
+    const activeProjectId = this._pendingProjectId || this._selectedProjectId;
+    if (!activeProjectId || !blueprintId) {
+      return;
+    }
+    this._cancelScheduledRefresh();
+    const seq = ++this._requestSeq;
+    this._pendingProjectId = activeProjectId;
+    this._pendingBlueprintId = blueprintId;
+    const reloadTelemetry = this._telemetryScope === 'BLUEPRINT';
+    const reloadActivity = this._activityScope === 'BLUEPRINT';
+    const telSeq = reloadTelemetry ? ++this._telemetrySeq : null;
+    const actSeq = reloadActivity ? ++this._activitySeq : null;
+    try {
+      this._selectedTask = null;
+      this._selectedTaskEvents = [];
+      const [snapshot, teamDetails, telemetry, activity] = await Promise.all([
+        api.getBlueprintSnapshot(blueprintId),
+        api.getBlueprintTeam(blueprintId),
+        reloadTelemetry
+          ? api.getBlueprintTelemetry(blueprintId)
+          : Promise.resolve(null),
+        reloadActivity
+          ? this._fetchScopedActivity(activeProjectId, blueprintId)
+          : Promise.resolve(null)
+      ]);
+      if (seq !== this._requestSeq) {
+        return;
+      }
+      this._selectedProjectId = activeProjectId;
+      this._selectedBlueprintId = blueprintId;
+      this._snapshot = snapshot;
+      this._blueprintTeamDetails = teamDetails;
+      if (reloadTelemetry && telSeq === this._telemetrySeq) {
+        this._telemetry = telemetry || [];
+      }
+      if (reloadActivity && actSeq === this._activitySeq && activity !== null) {
+        this._activity = activity;
+      }
+      this._pendingProjectId = null;
+      this._pendingBlueprintId = null;
+      this._rememberSelection(activeProjectId, blueprintId);
+      this.syncViews();
+    } catch (err) {
+      if (seq === this._requestSeq) {
+        this._pendingProjectId = null;
+        this._pendingBlueprintId = null;
+      }
+      this.showToast(err.message, 'error');
+    }
+  }
+
+  async _handlePopState() {
+    const urlSel = this._readUrlSelection();
+    if (!urlSel.projectId) {
+      return;
+    }
+    if (urlSel.projectId !== this._selectedProjectId) {
+      await this._selectProjectAndBlueprint(urlSel.projectId, urlSel.blueprintId);
+    } else if (urlSel.blueprintId && urlSel.blueprintId !== this._selectedBlueprintId) {
+      await this._selectBlueprintInCurrentProject(urlSel.blueprintId);
+    }
+  }
+
+  _eventMatchesActivityScope(ev) {
+    if (this._activityScope === 'ALL') {
+      return true;
+    }
+    if (this._activityScope === 'PROJECT') {
+      return !ev.projectId || ev.projectId === this._selectedProjectId;
+    }
+    if (this._activityScope === 'BLUEPRINT') {
+      return Boolean(ev.blueprintId) && ev.blueprintId === this._selectedBlueprintId;
+    }
+    return true;
   }
 
   _bindEvents() {
@@ -140,36 +481,94 @@ class DashboardApp extends HTMLElement {
 
     this._eventClient.addEventListener('dashboard-event', (e) => {
       const ev = e.detail;
-      this._activity = [
-        {
-          type: ev.type,
-          summary: ev.summary,
-          timestamp: ev.timestamp,
-          kind: this._classifyEvent(ev.type)
-        },
-        ...this._activity
-      ].slice(0, 60);
-      this.refreshActiveState();
+      if (this._eventMatchesActivityScope(ev)) {
+        this._activity = [
+          {
+            type: ev.type,
+            summary: ev.summary,
+            timestamp: ev.timestamp,
+            kind: this._classifyEvent(ev.type)
+          },
+          ...this._activity
+        ].slice(0, 60);
+        this.syncFeed();
+      }
+      this._scheduleRefresh();
     });
 
     this.shadowRoot.addEventListener('select-project', async (e) => {
-      this._selectedProjectId = e.detail.projectId;
-      this._selectedTask = null;
-      await this.loadProjectBlueprints(this._selectedProjectId, false);
-      this.syncViews();
+      await this._selectProjectAndBlueprint(e.detail.projectId, null);
+    });
+
+    this.shadowRoot.addEventListener('select-project-blueprint', async (e) => {
+      const { projectId, blueprintId } = e.detail;
+      const inFlightOtherProject = Boolean(this._pendingProjectId) && this._pendingProjectId !== projectId;
+      if (projectId === this._selectedProjectId && !inFlightOtherProject) {
+        await this._selectBlueprintInCurrentProject(blueprintId);
+      } else {
+        await this._selectProjectAndBlueprint(projectId, blueprintId);
+      }
     });
 
     this.shadowRoot.addEventListener('select-blueprint', async (e) => {
-      this._selectedBlueprintId = e.detail.blueprintId;
-      this._selectedTask = null;
-      this._snapshot = await api.getBlueprintSnapshot(this._selectedBlueprintId);
+      await this._selectBlueprintInCurrentProject(e.detail.blueprintId);
+    });
+
+    this.shadowRoot.addEventListener('toggle-show-archived', () => {
+      this._showArchived = !this._showArchived;
       this.syncViews();
     });
 
+    this.shadowRoot.addEventListener('telemetry-scope-change', async (e) => {
+      const scope = e.detail.scope;
+      if (!scope || scope === this._telemetryScope) {
+        return;
+      }
+      this._telemetryScope = scope;
+      const telSeq = ++this._telemetrySeq;
+      const targetProjectId = this._pendingProjectId || this._selectedProjectId;
+      const targetBlueprintId = this._pendingBlueprintId || this._selectedBlueprintId;
+      try {
+        const telemetry = await this._fetchScopedTelemetry(targetProjectId, targetBlueprintId);
+        if (telSeq !== this._telemetrySeq) {
+          return;
+        }
+        this._telemetry = telemetry || [];
+        this.syncMain();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('activity-scope-change', async (e) => {
+      const scope = e.detail.scope;
+      if (!scope || scope === this._activityScope) {
+        return;
+      }
+      this._activityScope = scope;
+      const actSeq = ++this._activitySeq;
+      const targetProjectId = this._pendingProjectId || this._selectedProjectId;
+      const targetBlueprintId = this._pendingBlueprintId || this._selectedBlueprintId;
+      try {
+        const items = await this._fetchScopedActivity(targetProjectId, targetBlueprintId);
+        if (actSeq !== this._activitySeq) {
+          return;
+        }
+        this._activity = items;
+        this.syncFeed();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
     this.shadowRoot.addEventListener('select-task', async (e) => {
-      this._selectedTask = e.detail.task;
-      this._selectedTaskEvents = await api.getTaskEvents(this._selectedTask.id);
-      this.syncDrawer();
+      try {
+        this._selectedTask = e.detail.task;
+        this._selectedTaskEvents = await api.getTaskEvents(this._selectedTask.id);
+        this.syncDrawer();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
     });
 
     this.shadowRoot.addEventListener('close-drawer', () => {
@@ -321,10 +720,40 @@ class DashboardApp extends HTMLElement {
       }
     });
 
+    this.shadowRoot.addEventListener('complete-blueprint', async (e) => {
+      try {
+        await api.completeBlueprint(e.detail.blueprintId);
+        this.showToast('Blueprint marked as completed', 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
     this.shadowRoot.addEventListener('archive-blueprint', async (e) => {
       try {
         await api.archiveBlueprint(e.detail.blueprintId);
         this.showToast('Blueprint archived', 'info');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('unarchive-blueprint', async (e) => {
+      try {
+        await api.unarchiveBlueprint(e.detail.blueprintId);
+        this.showToast('Blueprint unarchived to DRAFT', 'success');
+        await this.refreshActiveState();
+      } catch (err) {
+        this.showToast(err.message, 'error');
+      }
+    });
+
+    this.shadowRoot.addEventListener('set-default-blueprint', async (e) => {
+      try {
+        const updated = await api.setDefaultBlueprint(e.detail.blueprintId);
+        this.showToast(`Set '${updated.title}' as project default blueprint`, 'success');
         await this.refreshActiveState();
       } catch (err) {
         this.showToast(err.message, 'error');
@@ -336,6 +765,10 @@ class DashboardApp extends HTMLElement {
     });
   }
 
+  _selectedProjectSummary() {
+    return this._projects.find((p) => p.project.id === this._selectedProjectId) || null;
+  }
+
   async copyOrchestratorBrief() {
     if (!this._snapshot) {
       return;
@@ -343,34 +776,39 @@ class DashboardApp extends HTMLElement {
     const { blueprint, effectiveTeam } = this._snapshot;
     const projectSummary = this._projects.find((p) => p.project.id === blueprint.projectId);
     const projectName = projectSummary?.project?.name || blueprint.projectId;
+    const nonArchivedCount = this._blueprintSummaries.filter((bs) => bs.blueprint.status !== 'ARCHIVED').length;
+    const multiBlueprintNote = nonArchivedCount > 1
+      ? `- Multi-blueprint project: This project has ${nonArchivedCount} active/open blueprints. Always pass blueprintId="${blueprint.id}" explicitly so all tasks and claims stay scoped to "${blueprint.title}".`
+      : null;
     const brief = [
       `# Orchestrator brief: ${projectName} / ${blueprint.title}`,
       '',
       `- MCP Server URL: ${window.location.origin}/mcp`,
-      `- Project ID: ${blueprint.projectId}`,
-      `- Blueprint ID: ${blueprint.id}`,
-      `- Blueprint status: ${blueprint.status}`,
+      `- Project: ${projectName} (${blueprint.projectId})`,
+      `- Blueprint: ${blueprint.title} (${blueprint.id})`,
+      `- Blueprint status: ${blueprint.status}${blueprint.defaultBlueprint ? ' (project default)' : ''}`,
       `- Priority levels: ${blueprint.priorityLevels} (P0 highest .. P${blueprint.priorityLevels - 1} lowest)`,
       `- Orchestrator model: ${effectiveTeam.orchestratorModelId}`,
       `- Authorized Coder models: ${effectiveTeam.coderModelIds.join(', ')}`,
       `- Authorized Reviewer models: ${effectiveTeam.reviewerModelIds.join(', ')}`,
+      ...(multiBlueprintNote ? [multiBlueprintNote] : []),
       '',
       '## Blueprint overview',
       blueprint.summaryMarkdown || '(No summary provided yet)',
       '',
       '## MCP workflow instructions',
       '0. Follow the ai-dashboard skill. In /swarm, act as the Coordinator-as-MCP-bridge: the coordinator handles all ai-dashboard MCP calls using each worker\'s real agentId and pinned modelId while Coder and Reviewer workers stay inside the workspace without calling MCP or reading ~/.gemini/.',
-      `1. Call get_blueprint(blueprintId="${blueprint.id}") and get_team_config(blueprintId="${blueprint.id}") to inspect current state.`,
-      '2. As Orchestrator, call create_task to populate prioritized tasks (P0..P(N-1)).',
+      `1. Call get_blueprint(blueprintId="${blueprint.id}") and get_team_config(blueprintId="${blueprint.id}") to inspect current state for "${blueprint.title}".`,
+      `2. As Orchestrator, call create_task(blueprintId="${blueprint.id}", ...) to populate prioritized tasks (P0..P(N-1)).`,
       '3. If the blueprint status is DRAFT, ask the user to click "Approve & start blueprint" in the dashboard and reply "go" here.',
-      '4. Once ACTIVE, dispatch authorized Coder workers (claim_next_task(role="CODER"), report_task_progress, submit_for_review) and verify builds/tests.',
-      '5. Pipeline authorized Reviewer workers in parallel as soon as any task enters IN_REVIEW (claim_next_task(role="REVIEWER"), then relay each reviewer\'s independent approve_task or request_changes verdict).',
+      `4. Once ACTIVE, dispatch authorized Coder workers (claim_next_task(blueprintId="${blueprint.id}", role="CODER"), report_task_progress, submit_for_review) and verify builds/tests.`,
+      `5. Pipeline authorized Reviewer workers in parallel as soon as any task enters IN_REVIEW (claim_next_task(blueprintId="${blueprint.id}", role="REVIEWER"), then relay each reviewer's independent approve_task or request_changes verdict).`,
       '6. Keep looping across every priority tier (Code -> Review -> Unlock -> Next tier) until all tasks are complete, respecting strict priority gating.'
     ].join('\n');
 
     try {
       await navigator.clipboard.writeText(brief);
-      this.showToast('Copied Orchestrator brief to clipboard', 'success');
+      this.showToast(`Copied Orchestrator brief for '${blueprint.title}'`, 'success');
     } catch {
       this.openModal('brief-fallback', brief);
     }
@@ -386,7 +824,7 @@ class DashboardApp extends HTMLElement {
 
   toggleTheme() {
     this._theme = this._theme === 'dark' ? 'light' : 'dark';
-    localStorage.setItem(THEME_STORAGE_KEY, this._theme);
+    this._safeSetStorage(THEME_STORAGE_KEY, this._theme);
     document.documentElement.dataset.theme = this._theme;
     this.syncHeader();
   }
@@ -481,10 +919,10 @@ class DashboardApp extends HTMLElement {
           flex: 1;
           min-height: 0;
           display: grid;
-          grid-template-columns: 270px minmax(0, 1fr) 300px;
+          grid-template-columns: 290px minmax(0, 1fr) 300px;
         }
         @media (max-width: 1120px) {
-          .workspace { grid-template-columns: 240px minmax(0, 1fr); }
+          .workspace { grid-template-columns: 260px minmax(0, 1fr); }
           activity-feed { display: none; }
         }
         @media (max-width: 780px) {
@@ -547,6 +985,21 @@ class DashboardApp extends HTMLElement {
           align-items: center;
           gap: 8px;
           font-size: 12px;
+        }
+        .sibling-attention-bar {
+          background: var(--accent-warning-bg);
+          border: 1px solid var(--accent-warning-border);
+          border-radius: var(--radius-md);
+          padding: 9px 14px;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px;
+          font-size: 12px;
+        }
+        .sibling-attention-title {
+          font-weight: 700;
+          color: var(--accent-warning);
         }
         .attention-title {
           font-weight: 700;
@@ -773,6 +1226,24 @@ class DashboardApp extends HTMLElement {
           font-size: 12px;
           cursor: pointer;
         }
+        details.override-section {
+          margin: 12px 0;
+          padding: 10px 12px;
+          border: 1px solid var(--border-subtle);
+          border-radius: var(--radius-sm);
+          background: var(--bg-surface-elevated);
+        }
+        details.override-section summary {
+          cursor: pointer;
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--text-secondary);
+        }
+        .override-fields {
+          margin-top: 10px;
+          padding-top: 10px;
+          border-top: 1px solid var(--border-subtle);
+        }
         .modal-actions {
           display: flex;
           justify-content: flex-end;
@@ -821,7 +1292,15 @@ class DashboardApp extends HTMLElement {
         <project-sidebar id="sidebar"></project-sidebar>
         <main id="main">
           <div id="approval-banner-root"></div>
-          <div id="main-content" style="display:flex; flex-direction:column; gap:14px;"></div>
+          <div id="empty-state-root" style="display:none; flex:1; align-items:center; justify-content:center;"></div>
+          <div id="main-content" style="display:none; flex-direction:column; gap:14px;">
+            <blueprint-header id="blueprint-header"></blueprint-header>
+            <div id="sibling-attention-root"></div>
+            <team-config-panel id="team-panel"></team-config-panel>
+            <model-telemetry-panel id="telemetry-panel"></model-telemetry-panel>
+            <div id="attention-bar-root"></div>
+            <div id="lanes-root" class="lanes"></div>
+          </div>
         </main>
         <activity-feed id="feed"></activity-feed>
       </div>
@@ -883,16 +1362,30 @@ class DashboardApp extends HTMLElement {
     }
   }
 
+  syncFeed() {
+    const feed = this.shadowRoot.getElementById('feed');
+    if (feed) {
+      feed.data = {
+        items: this._activity,
+        scope: this._activityScope,
+        hasBlueprint: Boolean(this._selectedBlueprintId),
+        hasProject: Boolean(this._selectedProjectId)
+      };
+    }
+  }
+
   syncViews() {
     this.syncHeader();
     const sidebar = this.shadowRoot.getElementById('sidebar');
     if (sidebar) {
-      sidebar.data = { projects: this._projects, selectedProjectId: this._selectedProjectId };
+      sidebar.data = {
+        projects: this._projects,
+        selectedProjectId: this._selectedProjectId,
+        selectedBlueprintId: this._selectedBlueprintId,
+        showArchived: this._showArchived
+      };
     }
-    const feed = this.shadowRoot.getElementById('feed');
-    if (feed) {
-      feed.items = this._activity;
-    }
+    this.syncFeed();
     this.syncApprovalBanner();
     this.syncMain();
     this.syncDrawer();
@@ -1037,91 +1530,198 @@ class DashboardApp extends HTMLElement {
   }
 
   syncMain() {
-    const main = this.shadowRoot.getElementById('main-content');
-    if (!main) {
+    const emptyRoot = this.shadowRoot.getElementById('empty-state-root');
+    const mainContent = this.shadowRoot.getElementById('main-content');
+    if (!emptyRoot || !mainContent) {
       return;
     }
+
     if (!this._snapshot) {
-      main.innerHTML = `
-        <div class="empty-state">
-          <h2>Welcome to your local AI dashboard</h2>
-          <p>Create a project to select your Orchestrator, Coder, and Reviewer models, configure priority levels, and connect MCP agents.</p>
-          <button class="btn-primary" id="empty-new-project">Create first project</button>
-        </div>
-      `;
-      main.querySelector('#empty-new-project')?.addEventListener('click', () => this.openModal('new-project'));
+      mainContent.style.display = 'none';
+      emptyRoot.style.display = 'flex';
+      const selectedProject = this._selectedProjectSummary();
+      if (selectedProject) {
+        emptyRoot.innerHTML = `
+          <div class="empty-state">
+            <h2>No blueprints in ${escapeHtml(selectedProject.project.name)}</h2>
+            <p>Create a blueprint to define priority lanes, approve execution, and track agents for this project.</p>
+            <button class="btn-primary" id="empty-new-blueprint">+ New blueprint</button>
+          </div>
+        `;
+        emptyRoot.querySelector('#empty-new-blueprint')?.addEventListener('click', () => this.openModal('new-blueprint'));
+      } else {
+        emptyRoot.innerHTML = `
+          <div class="empty-state">
+            <h2>Welcome to your local AI dashboard</h2>
+            <p>Create a project to select your Orchestrator, Coder, and Reviewer models, configure blueprints and priority levels, and connect MCP agents.</p>
+            <button class="btn-primary" id="empty-new-project">Create first project</button>
+          </div>
+        `;
+        emptyRoot.querySelector('#empty-new-project')?.addEventListener('click', () => this.openModal('new-project'));
+      }
       return;
     }
 
-    main.innerHTML = '';
-    const blueprintHeader = document.createElement('blueprint-header');
-    blueprintHeader.data = { snapshot: this._snapshot, blueprints: this._blueprints };
-    main.appendChild(blueprintHeader);
+    emptyRoot.style.display = 'none';
+    mainContent.style.display = 'flex';
 
-    const teamPanel = document.createElement('team-config-panel');
-    teamPanel.data = {
-      models: this._models,
-      team: this._snapshot.effectiveTeam,
-      scope: this._snapshot.effectiveTeam.blueprintOverrideApplied ? 'BLUEPRINT' : 'PROJECT'
-    };
-    main.appendChild(teamPanel);
+    const selectedProject = this._selectedProjectSummary();
+    const projectName = selectedProject?.project?.name || '';
+    const activeBlueprint = this._snapshot.blueprint;
 
-    const telemetryPanel = document.createElement('model-telemetry-panel');
-    telemetryPanel.data = this._telemetry;
-    main.appendChild(telemetryPanel);
+    // Patch persistent components in-place so expanded states, focus, and scroll survive SSE refreshes.
+    const blueprintHeader = this.shadowRoot.getElementById('blueprint-header');
+    if (blueprintHeader) {
+      blueprintHeader.data = {
+        snapshot: this._snapshot,
+        blueprintSummaries: this._blueprintSummaries,
+        showArchived: this._showArchived,
+        projectName
+      };
+    }
 
-    const attention = this._snapshot.attention;
-    if (attention && attention.needsHumanCount > 0) {
-      const allTasks = (this._snapshot.tiers || []).flatMap((tier) => tier.tasks);
-      const taskById = new Map(allTasks.map((t) => [t.id, t]));
-      const bar = document.createElement('div');
-      bar.className = 'attention-bar';
-      const buttons = [];
-      if (attention.awaitingBlueprintApproval) {
-        buttons.push(`<button class="attention-btn" data-approve-now="true">Approve draft blueprint</button>`);
+    this._syncSiblingAttentionBar();
+
+    const teamPanel = this.shadowRoot.getElementById('team-panel');
+    if (teamPanel) {
+      teamPanel.data = {
+        models: this._models,
+        team: this._snapshot.effectiveTeam,
+        teamDetails: this._blueprintTeamDetails,
+        blueprintId: activeBlueprint.id,
+        blueprintTitle: activeBlueprint.title,
+        projectName
+      };
+    }
+
+    const telemetryPanel = this.shadowRoot.getElementById('telemetry-panel');
+    if (telemetryPanel) {
+      telemetryPanel.data = {
+        rows: this._telemetry,
+        scope: this._telemetryScope,
+        blueprintTitle: activeBlueprint.title,
+        projectName
+      };
+    }
+
+    this._syncCurrentAttentionBar();
+    this._syncPriorityLanes();
+  }
+
+  _syncSiblingAttentionBar() {
+    const root = this.shadowRoot.getElementById('sibling-attention-root');
+    if (!root || !this._snapshot) {
+      return;
+    }
+    const activeId = this._snapshot.blueprint.id;
+    const siblings = this._blueprintSummaries.filter((bs) => (
+      bs.blueprint.id !== activeId
+      && bs.blueprint.status !== 'ARCHIVED'
+      && (bs.awaitingUserInputCount > 0 || bs.needsHumanCount > 0 || bs.blueprint.status === 'DRAFT')
+    ));
+    if (siblings.length === 0) {
+      root.innerHTML = '';
+      return;
+    }
+    const buttons = siblings.map((bs) => {
+      const b = bs.blueprint;
+      const reasons = [];
+      if (bs.awaitingUserInputCount > 0) {
+        reasons.push(`${bs.awaitingUserInputCount} waiting on you`);
       }
-      for (const id of (attention.awaitingUserInputTaskIds || [])) {
-        const task = taskById.get(id);
-        if (task) buttons.push(`<button class="attention-btn input-needed" data-jump-task="${escapeHtml(id)}">Waiting on you: ${escapeHtml(task.title)}</button>`);
+      if (b.status === 'DRAFT') {
+        reasons.push('Draft awaiting approval');
+      } else if (bs.needsHumanCount > bs.awaitingUserInputCount) {
+        const otherAlerts = bs.needsHumanCount - bs.awaitingUserInputCount;
+        reasons.push(`${otherAlerts} alert${otherAlerts === 1 ? '' : 's'}`);
       }
-      for (const id of attention.manualBlockedTaskIds) {
-        const task = taskById.get(id);
-        if (task) buttons.push(`<button class="attention-btn" data-jump-task="${escapeHtml(id)}">Blocked: ${escapeHtml(task.title)}</button>`);
-      }
-      for (const id of attention.staleTaskIds) {
-        const task = taskById.get(id);
-        if (task) buttons.push(`<button class="attention-btn" data-jump-task="${escapeHtml(id)}">Stale: ${escapeHtml(task.title)}</button>`);
-      }
-      for (const id of attention.reviewLoopTaskIds) {
-        const task = taskById.get(id);
-        if (task) buttons.push(`<button class="attention-btn" data-jump-task="${escapeHtml(id)}">Review loop: ${escapeHtml(task.title)}</button>`);
-      }
-      bar.innerHTML = `<span class="attention-title">Needs human attention (${attention.needsHumanCount})</span>${buttons.join('')}`;
-      bar.querySelector('[data-approve-now]')?.addEventListener('click', () => {
-        this.shadowRoot.dispatchEvent(new CustomEvent('approve-blueprint', { detail: { blueprintId: this._snapshot.blueprint.id } }));
+      const cls = bs.awaitingUserInputCount > 0 ? 'attention-btn input-needed' : 'attention-btn';
+      return `<button type="button" class="${cls}" data-jump-blueprint="${escapeHtml(b.id)}">${escapeHtml(b.title)} &middot; ${escapeHtml(reasons.join(', '))}</button>`;
+    }).join('');
+
+    root.innerHTML = `
+      <div class="sibling-attention-bar" role="status">
+        <span class="sibling-attention-title">Other blueprints needing attention (${siblings.length})</span>
+        ${buttons}
+      </div>
+    `;
+    root.querySelectorAll('[data-jump-blueprint]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._selectBlueprintInCurrentProject(btn.dataset.jumpBlueprint);
       });
-      bar.querySelectorAll('[data-jump-task]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const task = taskById.get(btn.dataset.jumpTask);
-          if (task) {
+    });
+  }
+
+  _syncCurrentAttentionBar() {
+    const root = this.shadowRoot.getElementById('attention-bar-root');
+    if (!root || !this._snapshot) {
+      return;
+    }
+    const attention = this._snapshot.attention;
+    if (!attention || attention.needsHumanCount <= 0) {
+      root.innerHTML = '';
+      return;
+    }
+    const allTasks = (this._snapshot.tiers || []).flatMap((tier) => tier.tasks);
+    const taskById = new Map(allTasks.map((t) => [t.id, t]));
+    const buttons = [];
+    if (attention.awaitingBlueprintApproval) {
+      buttons.push(`<button type="button" class="attention-btn" data-approve-now="true">Approve draft blueprint</button>`);
+    }
+    for (const id of (attention.awaitingUserInputTaskIds || [])) {
+      const task = taskById.get(id);
+      if (task) buttons.push(`<button type="button" class="attention-btn input-needed" data-jump-task="${escapeHtml(id)}">Waiting on you: ${escapeHtml(task.title)}</button>`);
+    }
+    for (const id of attention.manualBlockedTaskIds) {
+      const task = taskById.get(id);
+      if (task) buttons.push(`<button type="button" class="attention-btn" data-jump-task="${escapeHtml(id)}">Blocked: ${escapeHtml(task.title)}</button>`);
+    }
+    for (const id of attention.staleTaskIds) {
+      const task = taskById.get(id);
+      if (task) buttons.push(`<button type="button" class="attention-btn" data-jump-task="${escapeHtml(id)}">Stale: ${escapeHtml(task.title)}</button>`);
+    }
+    for (const id of attention.reviewLoopTaskIds) {
+      const task = taskById.get(id);
+      if (task) buttons.push(`<button type="button" class="attention-btn" data-jump-task="${escapeHtml(id)}">Review loop: ${escapeHtml(task.title)}</button>`);
+    }
+    root.innerHTML = `<div class="attention-bar"><span class="attention-title">Needs human attention (${attention.needsHumanCount})</span>${buttons.join('')}</div>`;
+    root.querySelector('[data-approve-now]')?.addEventListener('click', () => {
+      this.shadowRoot.dispatchEvent(new CustomEvent('approve-blueprint', { detail: { blueprintId: this._snapshot.blueprint.id } }));
+    });
+    root.querySelectorAll('[data-jump-task]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const task = taskById.get(btn.dataset.jumpTask);
+        if (task) {
+          try {
             this._selectedTask = task;
             this._selectedTaskEvents = await api.getTaskEvents(task.id);
             this.syncDrawer();
+          } catch (err) {
+            this.showToast(err.message, 'error');
           }
-        });
+        }
       });
-      main.appendChild(bar);
-    }
+    });
+  }
 
-    const lanes = document.createElement('div');
-    lanes.className = 'lanes';
-    const healthMap = attention?.taskHealth || {};
-    for (const tier of this._snapshot.tiers) {
-      const lane = document.createElement('priority-lane');
-      lane.data = { tier, taskHealth: healthMap };
-      lanes.appendChild(lane);
+  _syncPriorityLanes() {
+    const lanes = this.shadowRoot.getElementById('lanes-root');
+    if (!lanes || !this._snapshot) {
+      return;
     }
-    main.appendChild(lanes);
+    const tiers = this._snapshot.tiers || [];
+    const healthMap = this._snapshot.attention?.taskHealth || {};
+    while (lanes.children.length > tiers.length) {
+      lanes.removeChild(lanes.lastElementChild);
+    }
+    for (let i = 0; i < tiers.length; i++) {
+      let lane = lanes.children[i];
+      if (!lane) {
+        lane = document.createElement('priority-lane');
+        lanes.appendChild(lane);
+      }
+      lane.data = { tier: tiers[i], taskHealth: healthMap };
+    }
   }
 
   syncDrawer() {
@@ -1181,15 +1781,16 @@ class DashboardApp extends HTMLElement {
             <form id="modal-form">
               <div class="field">
                 <label>Project name</label>
-                <input type="text" name="name" required placeholder="e.g. Payments service">
+                <input type="text" name="name" required placeholder="e.g. Pinball Construction Kit">
               </div>
               <div class="field">
                 <label>Description</label>
                 <textarea name="description" placeholder="High-level goal of this project"></textarea>
               </div>
               <div class="field">
-                <label>Default blueprint title</label>
-                <input type="text" name="initialBlueprintTitle" value="Primary blueprint">
+                <label>First blueprint title</label>
+                <input type="text" name="initialBlueprintTitle" value="Primary blueprint" placeholder="e.g. Engine, Backend API, Primary blueprint">
+                <div class="hint">You can add more blueprints (e.g. Editor, Hardening) to this project at any time.</div>
               </div>
               <div class="field">
                 <label>Blueprint summary</label>
@@ -1249,9 +1850,10 @@ class DashboardApp extends HTMLElement {
           });
           this._selectedProjectId = created.project.id;
           this._selectedBlueprintId = created.defaultBlueprint.id;
+          this._rememberSelection(created.project.id, created.defaultBlueprint.id);
           this.closeModal();
           this.showToast(`Created project '${created.project.name}'`, 'success');
-          await this.refreshActiveState();
+          await this.refreshActiveState(created.defaultBlueprint.id, { reloadActivity: true });
         } catch (err) {
           this.showToast(err.message, 'error');
         }
@@ -1262,18 +1864,25 @@ class DashboardApp extends HTMLElement {
     if (kind === 'new-blueprint' || kind === 'edit-blueprint') {
       const isEdit = kind === 'edit-blueprint';
       const blueprint = isEdit ? payload : null;
+      const selectedProject = this._selectedProjectSummary();
+      const projectName = selectedProject?.project?.name || '';
+      const projectTeam = selectedProject?.team || null;
+      const defaultOrch = projectTeam?.orchestratorModelId || enabledModels[0]?.id || '';
+      const defaultCoders = projectTeam?.coderModelIds || [];
+      const defaultReviewers = projectTeam?.reviewerModelIds || [];
+
       root.innerHTML = `
         <div class="modal-backdrop" id="backdrop">
           <div class="modal">
-            <h3>${isEdit ? 'Blueprint settings' : 'Add blueprint'}</h3>
+            <h3>${isEdit ? 'Blueprint settings' : `New blueprint${projectName ? ` in \u201c${escapeHtml(projectName)}\u201d` : ''}`}</h3>
             <form id="modal-form">
               <div class="field">
                 <label>Blueprint title</label>
-                <input type="text" name="title" required value="${escapeHtml(blueprint?.title || '')}" placeholder="e.g. Phase 2: Hardening">
+                <input type="text" name="title" required value="${escapeHtml(blueprint?.title || '')}" placeholder="e.g. Engine, Editor, Phase 2: Hardening">
               </div>
               <div class="field">
                 <label>Blueprint summary</label>
-                <textarea name="summaryMarkdown">${escapeHtml(blueprint?.summaryMarkdown || '')}</textarea>
+                <textarea name="summaryMarkdown" placeholder="Scope, architecture notes, and deliverables for this blueprint">${escapeHtml(blueprint?.summaryMarkdown || '')}</textarea>
               </div>
               <div class="field">
                 <label>Priority levels (1&ndash;10, default 3)</label>
@@ -1286,7 +1895,44 @@ class DashboardApp extends HTMLElement {
                   <input type="checkbox" name="startImmediately">
                   Start blueprint immediately as ACTIVE (skip DRAFT human approval)
                 </label>
-              </div>` : ''}
+              </div>
+              <div class="field">
+                <label class="chip" style="width:fit-content;">
+                  <input type="checkbox" name="setAsDefault">
+                  Set as default blueprint for this project
+                </label>
+              </div>
+              <details class="override-section">
+                <summary>Custom model team override (optional &mdash; inherits project defaults)</summary>
+                <div class="override-fields">
+                  <div class="field">
+                    <label class="chip" style="width:fit-content;">
+                      <input type="checkbox" name="enableTeamOverride" id="enable-team-override">
+                      Apply custom model overrides for this blueprint
+                    </label>
+                  </div>
+                  <div id="override-controls" style="display:none;">
+                    <div class="field">
+                      <label>Orchestrator override</label>
+                      <select name="orchestratorOverride">
+                        ${enabledModels.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === defaultOrch ? 'selected' : ''}>${escapeHtml(m.displayName)} (${escapeHtml(m.provider)})</option>`).join('')}
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label>Coder overrides (select 1 or more)</label>
+                      <div class="chips">
+                        ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="coderOverrides" value="${escapeHtml(m.id)}" ${defaultCoders.includes(m.id) ? 'checked' : ''}> ${escapeHtml(m.displayName)}</label>`).join('')}
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>Reviewer overrides (select 1 or more)</label>
+                      <div class="chips">
+                        ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="reviewerOverrides" value="${escapeHtml(m.id)}" ${defaultReviewers.includes(m.id) ? 'checked' : ''}> ${escapeHtml(m.displayName)}</label>`).join('')}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </details>` : ''}
               <div class="modal-actions">
                 <button type="button" class="btn-secondary" id="cancel-modal">Cancel</button>
                 <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Create blueprint'}</button>
@@ -1296,6 +1942,13 @@ class DashboardApp extends HTMLElement {
         </div>
       `;
       this._wireModalClose(root);
+      const overrideToggle = root.querySelector('#enable-team-override');
+      const overrideControls = root.querySelector('#override-controls');
+      if (overrideToggle && overrideControls) {
+        overrideToggle.addEventListener('change', () => {
+          overrideControls.style.display = overrideToggle.checked ? 'block' : 'none';
+        });
+      }
       root.querySelector('#modal-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const form = e.target;
@@ -1307,18 +1960,28 @@ class DashboardApp extends HTMLElement {
               priorityLevels: Number(form.priorityLevels.value)
             });
             this.showToast('Updated blueprint', 'success');
+            this.closeModal();
+            await this.refreshActiveState();
           } else {
-            const created = await api.createBlueprint(this._selectedProjectId, {
+            const payloadBody = {
               title: form.title.value,
               summaryMarkdown: form.summaryMarkdown.value,
               priorityLevels: Number(form.priorityLevels.value),
-              startImmediately: form.startImmediately.checked
-            });
+              startImmediately: form.startImmediately.checked,
+              setAsDefault: form.setAsDefault.checked
+            };
+            if (form.enableTeamOverride?.checked) {
+              payloadBody.orchestratorOverride = form.orchestratorOverride.value;
+              payloadBody.coderOverrides = [...form.querySelectorAll('input[name="coderOverrides"]:checked')].map((el) => el.value);
+              payloadBody.reviewerOverrides = [...form.querySelectorAll('input[name="reviewerOverrides"]:checked')].map((el) => el.value);
+            }
+            const created = await api.createBlueprint(this._selectedProjectId, payloadBody);
             this._selectedBlueprintId = created.id;
+            this._rememberSelection(this._selectedProjectId, created.id);
+            this.closeModal();
             this.showToast(`Created blueprint '${created.title}'`, 'success');
+            await this.refreshActiveState(created.id, { reloadActivity: this._activityScope === 'BLUEPRINT' });
           }
-          this.closeModal();
-          await this.refreshActiveState();
         } catch (err) {
           this.showToast(err.message, 'error');
         }

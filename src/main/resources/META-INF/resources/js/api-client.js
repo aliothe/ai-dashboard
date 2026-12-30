@@ -64,6 +64,9 @@ export const api = {
   listBlueprints(projectId) {
     return request(`/ui/api/projects/${encodeURIComponent(projectId)}/blueprints`);
   },
+  listBlueprintSummaries(projectId) {
+    return request(`/ui/api/projects/${encodeURIComponent(projectId)}/blueprint-summaries`);
+  },
   createBlueprint(projectId, body) {
     return request(`/ui/api/projects/${encodeURIComponent(projectId)}/blueprints`, {
       method: 'POST',
@@ -88,8 +91,23 @@ export const api = {
   resumeBlueprint(blueprintId) {
     return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/resume`, { method: 'POST' });
   },
+  completeBlueprint(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/complete`, { method: 'POST' });
+  },
   archiveBlueprint(blueprintId) {
     return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/archive`, { method: 'POST' });
+  },
+  unarchiveBlueprint(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/unarchive`, { method: 'POST' });
+  },
+  setDefaultBlueprint(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/default`, { method: 'POST' });
+  },
+  getBlueprintTeam(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/team`);
+  },
+  getBlueprintTelemetry(blueprintId) {
+    return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/telemetry`);
   },
   setBlueprintTeamOverride(blueprintId, body) {
     return request(`/ui/api/blueprints/${encodeURIComponent(blueprintId)}/team-override`, {
@@ -147,8 +165,21 @@ export const api = {
   getTaskEvents(taskId) {
     return request(`/ui/api/tasks/${encodeURIComponent(taskId)}/events`);
   },
-  getRecentActivity(limit = 40) {
-    return request(`/ui/api/activity?limit=${limit}`);
+  getActivity({ limit = 40, projectId = null, blueprintId = null } = {}) {
+    const params = new URLSearchParams();
+    params.set('limit', String(limit));
+    if (blueprintId) {
+      params.set('blueprintId', blueprintId);
+    } else if (projectId) {
+      params.set('projectId', projectId);
+    }
+    return request(`/ui/api/activity?${params.toString()}`);
+  },
+  getRecentActivity(limitOrOptions = 40) {
+    if (typeof limitOrOptions === 'object' && limitOrOptions !== null) {
+      return this.getActivity(limitOrOptions);
+    }
+    return this.getActivity({ limit: limitOrOptions });
   },
   listHarnessApprovals() {
     return request('/ui/api/harness/approvals');

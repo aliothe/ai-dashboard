@@ -1,11 +1,13 @@
 package se.acme.aidashboard.mcp;
 
+import se.acme.aidashboard.domain.Blueprint;
 import se.acme.aidashboard.domain.BlueprintId;
 import se.acme.aidashboard.domain.ModelDefinition;
 import se.acme.aidashboard.domain.ModelTelemetry;
 import se.acme.aidashboard.domain.ProjectId;
 import se.acme.aidashboard.domain.ProjectSummary;
 import se.acme.aidashboard.domain.TeamConfig;
+import se.acme.aidashboard.service.BlueprintService;
 import se.acme.aidashboard.service.ModelCatalogService;
 import se.acme.aidashboard.service.ModelTelemetryService;
 import se.acme.aidashboard.service.ProjectService;
@@ -30,6 +32,7 @@ public final class ProjectMcpTools
 {
     private final ModelCatalogService modelCatalogService;
     private final ProjectService projectService;
+    private final BlueprintService blueprintService;
     private final TeamConfigService teamConfigService;
     private final ModelTelemetryService telemetryService;
 
@@ -38,6 +41,7 @@ public final class ProjectMcpTools
      *
      * @param modelCatalogService model catalog service; must not be {@code null}
      * @param projectService project service; must not be {@code null}
+     * @param blueprintService blueprint service; must not be {@code null}
      * @param teamConfigService team configuration service; must not be {@code null}
      * @param telemetryService model telemetry service; must not be {@code null}
      */
@@ -45,11 +49,13 @@ public final class ProjectMcpTools
     public ProjectMcpTools(
             final ModelCatalogService modelCatalogService,
             final ProjectService projectService,
+            final BlueprintService blueprintService,
             final TeamConfigService teamConfigService,
             final ModelTelemetryService telemetryService )
     {
         this.modelCatalogService = Objects.requireNonNull( modelCatalogService, "modelCatalogService must not be null" );
         this.projectService = Objects.requireNonNull( projectService, "projectService must not be null" );
+        this.blueprintService = Objects.requireNonNull( blueprintService, "blueprintService must not be null" );
         this.teamConfigService = Objects.requireNonNull( teamConfigService, "teamConfigService must not be null" );
         this.telemetryService = Objects.requireNonNull( telemetryService, "telemetryService must not be null" );
     }
@@ -91,12 +97,12 @@ public final class ProjectMcpTools
     }
 
     /**
-     * Lists all projects with their default blueprint IDs, active priority tiers, team configs, and completion
-     * percentages.
+     * Lists all projects with their default blueprint IDs, per-blueprint summaries, active priority tiers, team
+     * configs, and completion percentages.
      *
      * @return list of {@link ProjectSummary}
      */
-    @Tool( name = "list_projects", description = "List all projects with default blueprint IDs, team configs, active priority tiers, and completion percentages." )
+    @Tool( name = "list_projects", description = "List all projects with per-blueprint summaries, default blueprint IDs, team configs, highest active priority tiers, and completion percentages." )
     public List<ProjectSummary> listProjects()
     {
         return McpToolExecutor.run( projectService::listProjectSummaries );
@@ -167,29 +173,51 @@ public final class ProjectMcpTools
     }
 
     /**
-     * Structured MCP response containing per-model Coder and Reviewer telemetry for a project.
+     * Structured MCP response containing per-model Coder and Reviewer telemetry for a project or single blueprint.
      *
-     * @param projectId project identifier
+     * @param projectId owning project identifier
+     * @param blueprintId scoped blueprint identifier when filtered to a single blueprint, or {@code null} for whole-project scope
      * @param models per-model telemetry entries
      */
-    public record ProjectTelemetryResponse( ProjectId projectId, List<ModelTelemetry> models )
+    public record ProjectTelemetryResponse(
+            ProjectId projectId,
+            BlueprintId blueprintId,
+            List<ModelTelemetry> models )
     {
     }
 
     /**
-     * Returns lightweight per-model Coder and Reviewer telemetry for a project.
+     * Returns lightweight per-model Coder and Reviewer telemetry for a project or a single blueprint.
      *
-     * @param projectId project identifier
+     * @param projectId optional project identifier (used when {@code blueprintId} is omitted)
+     * @param blueprintId optional blueprint identifier (takes precedence over {@code projectId})
      * @return {@link ProjectTelemetryResponse}
      */
-    @Tool( name = "get_model_telemetry", description = "Return per-model Coder and Reviewer performance telemetry (coded tasks, first-pass approval rate, change requests, manual blocks) for a project." )
+    @Tool( name = "get_model_telemetry", description = "Return per-model Coder and Reviewer performance telemetry (coded tasks, first-pass approval rate, change requests, manual blocks) for a blueprintId or projectId." )
     public ProjectTelemetryResponse getModelTelemetry(
-            @ToolArg( description = "Project ID (UUID)." ) final String projectId )
+            @ToolArg( description = "Optional project ID (UUID) for whole-project telemetry." ) final Optional<String> projectId,
+            @ToolArg( description = "Optional blueprint ID (UUID) for single-blueprint telemetry (takes precedence over projectId)." ) final Optional<String> blueprintId )
     {
         return McpToolExecutor.run( () ->
         {
-            final ProjectId parsedId = ProjectId.parse( projectId );
-            return new ProjectTelemetryResponse( parsedId, telemetryService.getProjectTelemetry( parsedId ) );
+            if( blueprintId.isPresent() && !blueprintId.get().isBlank() )
+            {
+                final BlueprintId parsedBlueprintId = BlueprintId.parse( blueprintId.get() );
+                final Blueprint blueprint = blueprintService.getBlueprint( parsedBlueprintId );
+                return new ProjectTelemetryResponse(
+                        blueprint.projectId(),
+                        parsedBlueprintId,
+                        telemetryService.getBlueprintTelemetry( parsedBlueprintId ) );
+            }
+            if( projectId.isPresent() && !projectId.get().isBlank() )
+            {
+                final ProjectId parsedProjectId = ProjectId.parse( projectId.get() );
+                return new ProjectTelemetryResponse(
+                        parsedProjectId,
+                        null,
+                        telemetryService.getProjectTelemetry( parsedProjectId ) );
+            }
+            throw new ToolCallException( "Provide either 'blueprintId' or 'projectId'." );
         } );
     }
 }

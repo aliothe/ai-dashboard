@@ -5,6 +5,8 @@ import se.acme.aidashboard.domain.Blueprint;
 import se.acme.aidashboard.domain.BlueprintId;
 import se.acme.aidashboard.domain.BlueprintSnapshot;
 import se.acme.aidashboard.domain.BlueprintStatus;
+import se.acme.aidashboard.domain.BlueprintSummary;
+import se.acme.aidashboard.domain.BlueprintTeamConfig;
 import se.acme.aidashboard.domain.DomainValidationException;
 import se.acme.aidashboard.domain.ModelTelemetry;
 import se.acme.aidashboard.domain.Priority;
@@ -39,8 +41,8 @@ import java.util.Objects;
 /**
  * Minimal browser UI endpoints exposing project, blueprint, team configuration, and manual task controls.
  *
- * <p>AI agents interact exclusively through the MCP tools in {@code com.aidashboard.mcp}; this resource exists solely
- * for the local Web Components UI.</p>
+ * <p>AI agents interact exclusively through the MCP tools in {@code se.acme.aidashboard.mcp}; this resource exists
+ * solely for the local Web Components UI.</p>
  *
  * <p>Thread safety: Stateless and thread-safe.</p>
  */
@@ -140,6 +142,13 @@ public final class UiDashboardResource
         return blueprintService.listBlueprints( ProjectId.parse( projectId ) );
     }
 
+    @GET
+    @Path( "/projects/{projectId}/blueprint-summaries" )
+    public List<BlueprintSummary> listBlueprintSummaries( @PathParam( "projectId" ) final String projectId )
+    {
+        return blueprintService.listBlueprintSummaries( ProjectId.parse( projectId ) );
+    }
+
     @POST
     @Path( "/projects/{projectId}/blueprints" )
     public Blueprint createBlueprint(
@@ -155,7 +164,46 @@ public final class UiDashboardResource
                 request.orchestratorOverride(),
                 request.coderOverrides(),
                 request.reviewerOverrides(),
-                Boolean.TRUE.equals( request.startImmediately() ) );
+                Boolean.TRUE.equals( request.startImmediately() ),
+                Boolean.TRUE.equals( request.setAsDefault() ) );
+    }
+
+    @POST
+    @Path( "/blueprints/{blueprintId}/default" )
+    @Consumes( MediaType.WILDCARD )
+    public Blueprint setDefaultBlueprint( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return blueprintService.setDefaultBlueprint( BlueprintId.parse( blueprintId ) );
+    }
+
+    @POST
+    @Path( "/blueprints/{blueprintId}/complete" )
+    @Consumes( MediaType.WILDCARD )
+    public Blueprint completeBlueprint( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return blueprintService.completeBlueprint( BlueprintId.parse( blueprintId ) );
+    }
+
+    @POST
+    @Path( "/blueprints/{blueprintId}/unarchive" )
+    @Consumes( MediaType.WILDCARD )
+    public Blueprint unarchiveBlueprint( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return blueprintService.unarchiveBlueprint( BlueprintId.parse( blueprintId ) );
+    }
+
+    @GET
+    @Path( "/blueprints/{blueprintId}/team" )
+    public BlueprintTeamConfig getBlueprintTeam( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return teamConfigService.getBlueprintTeamDetails( BlueprintId.parse( blueprintId ) );
+    }
+
+    @GET
+    @Path( "/blueprints/{blueprintId}/telemetry" )
+    public List<ModelTelemetry> getBlueprintTelemetry( @PathParam( "blueprintId" ) final String blueprintId )
+    {
+        return telemetryService.getBlueprintTelemetry( BlueprintId.parse( blueprintId ) );
     }
 
     @POST
@@ -347,8 +395,18 @@ public final class UiDashboardResource
     @GET
     @Path( "/activity" )
     public List<TaskEvent> getRecentActivity(
-            @QueryParam( "limit" ) @DefaultValue( "40" ) final int limit )
+            @QueryParam( "limit" ) @DefaultValue( "40" ) final int limit,
+            @QueryParam( "projectId" ) final String projectId,
+            @QueryParam( "blueprintId" ) final String blueprintId )
     {
+        if( blueprintId != null && !blueprintId.isBlank() )
+        {
+            return taskWorkflowService.getRecentEventsByBlueprint( BlueprintId.parse( blueprintId ), limit );
+        }
+        if( projectId != null && !projectId.isBlank() )
+        {
+            return taskWorkflowService.getRecentEventsByProject( ProjectId.parse( projectId ), limit );
+        }
         return taskWorkflowService.getRecentEvents( limit );
     }
 

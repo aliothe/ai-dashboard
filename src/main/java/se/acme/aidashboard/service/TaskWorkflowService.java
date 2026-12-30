@@ -10,6 +10,7 @@ import se.acme.aidashboard.domain.DashboardEvent;
 import se.acme.aidashboard.domain.DomainValidationException;
 import se.acme.aidashboard.domain.InvalidTaskTransitionException;
 import se.acme.aidashboard.domain.Priority;
+import se.acme.aidashboard.domain.ProjectId;
 import se.acme.aidashboard.domain.ResourceNotFoundException;
 import se.acme.aidashboard.domain.Task;
 import se.acme.aidashboard.domain.TaskEvent;
@@ -1579,6 +1580,34 @@ public final class TaskWorkflowService
     public List<TaskEvent> getRecentEvents( final int limit )
     {
         return taskStore.findRecentEvents( limit );
+    }
+
+    /**
+     * Returns the most recent task events belonging to {@code projectId} ordered newest first.
+     *
+     * @param projectId project identifier; must not be {@code null}
+     * @param limit maximum number of events to return
+     * @return unmodifiable list of {@link TaskEvent}
+     */
+    public List<TaskEvent> getRecentEventsByProject( final ProjectId projectId, final int limit )
+    {
+        Objects.requireNonNull( projectId, "projectId must not be null" );
+        return taskStore.findRecentEventsByProjectId( projectId, limit );
+    }
+
+    /**
+     * Returns the most recent task events belonging to {@code blueprintId} ordered newest first.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @param limit maximum number of events to return
+     * @return unmodifiable list of {@link TaskEvent}
+     * @throws ResourceNotFoundException if the blueprint does not exist
+     */
+    public List<TaskEvent> getRecentEventsByBlueprint( final BlueprintId blueprintId, final int limit )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        requireBlueprint( blueprintId );
+        return taskStore.findRecentEventsByBlueprintId( blueprintId, limit );
     }
 
     private List<Task> preemptLowerPriorityTasks(

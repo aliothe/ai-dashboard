@@ -7,15 +7,15 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Persistence boundary for project-level and plan-override team assignments.
+ * Persistence boundary for project-level and blueprint-override team assignments.
  */
 public interface TeamAssignmentStore
 {
     /**
      * Lists all assignments belonging to the given scope.
      *
-     * @param scopeType {@link TeamScopeType#PROJECT} or {@link TeamScopeType#PLAN}
-     * @param scopeId project UUID or plan UUID
+     * @param scopeType {@link TeamScopeType#PROJECT} or {@link TeamScopeType#BLUEPRINT}
+     * @param scopeId project UUID or blueprint UUID
      * @return unmodifiable list of {@link TeamAssignment}
      */
     List<TeamAssignment> findByScope( TeamScopeType scopeType, UUID scopeId );
@@ -23,9 +23,9 @@ public interface TeamAssignmentStore
     /**
      * Replaces all assignments for the given scope with {@code assignments}.
      *
-     * @param scopeType {@link TeamScopeType#PROJECT} or {@link TeamScopeType#PLAN}
-     * @param scopeId project UUID or plan UUID
-     * @param assignments new assignments (may be empty to clear a plan override)
+     * @param scopeType {@link TeamScopeType#PROJECT} or {@link TeamScopeType#BLUEPRINT}
+     * @param scopeId project UUID or blueprint UUID
+     * @param assignments new assignments (may be empty to clear a blueprint override)
      */
     void replaceForScope( TeamScopeType scopeType, UUID scopeId, List<TeamAssignment> assignments );
 }

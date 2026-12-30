@@ -3,6 +3,7 @@ package se.acme.aidashboard.mcp;
 import se.acme.aidashboard.domain.Blueprint;
 import se.acme.aidashboard.domain.BlueprintId;
 import se.acme.aidashboard.domain.BlueprintSnapshot;
+import se.acme.aidashboard.domain.BlueprintSummary;
 import se.acme.aidashboard.domain.ProjectId;
 import se.acme.aidashboard.service.BlueprintService;
 import io.quarkiverse.mcp.server.Tool;
@@ -36,16 +37,16 @@ public final class BlueprintMcpTools
     }
 
     /**
-     * Lists all blueprints belonging to a project.
+     * Lists all blueprints belonging to a project with progress, active priority tier, and attention summaries.
      *
      * @param projectId owning project identifier
-     * @return list of {@link Blueprint}
+     * @return list of {@link BlueprintSummary}
      */
-    @Tool( name = "list_blueprints", description = "List all blueprints belonging to a project." )
-    public List<Blueprint> listBlueprints(
+    @Tool( name = "list_blueprints", description = "List all blueprints belonging to a project with progress, active priority tier, attention counts, and team override indicators." )
+    public List<BlueprintSummary> listBlueprints(
             @ToolArg( description = "Owning project ID (UUID)." ) final String projectId )
     {
-        return McpToolExecutor.run( () -> blueprintService.listBlueprints( ProjectId.parse( projectId ) ) );
+        return McpToolExecutor.run( () -> blueprintService.listBlueprintSummaries( ProjectId.parse( projectId ) ) );
     }
 
     /**
@@ -82,6 +83,35 @@ public final class BlueprintMcpTools
                 coderOverrides.orElse( null ),
                 reviewerOverrides.orElse( null ),
                 startImmediately.orElse( false ) ) );
+    }
+
+    /**
+     * Updates a blueprint's title, Markdown summary, or priority tier count as the configured Orchestrator model.
+     *
+     * @param blueprintId blueprint identifier
+     * @param agentId orchestrator agent identifier
+     * @param modelId authorized orchestrator model ID
+     * @param title optional new blueprint title
+     * @param summaryMarkdown optional new architectural summary in Markdown
+     * @param priorityLevels optional new priority level count (1..10)
+     * @return updated {@link Blueprint}
+     */
+    @Tool( name = "update_blueprint", description = "Update a blueprint's title, Markdown summary, or priority level count as the configured ORCHESTRATOR model (preserves DRAFT/ACTIVE lifecycle approval rules)." )
+    public Blueprint updateBlueprint(
+            @ToolArg( description = "Blueprint ID (UUID)." ) final String blueprintId,
+            @ToolArg( description = "Orchestrator agent instance ID." ) final String agentId,
+            @ToolArg( description = "Authorized ORCHESTRATOR model ID for this blueprint." ) final String modelId,
+            @ToolArg( description = "Optional new blueprint title." ) final Optional<String> title,
+            @ToolArg( description = "Optional new Markdown blueprint summary." ) final Optional<String> summaryMarkdown,
+            @ToolArg( description = "Optional new priority level count (1 to 10)." ) final Optional<Integer> priorityLevels )
+    {
+        return McpToolExecutor.run( () -> blueprintService.updateBlueprintByAgent(
+                BlueprintId.parse( blueprintId ),
+                agentId,
+                modelId,
+                title.orElse( null ),
+                summaryMarkdown.orElse( null ),
+                priorityLevels.orElse( null ) ) );
     }
 
     /**

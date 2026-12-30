@@ -122,7 +122,7 @@ public final class JdbcBlueprintStore implements BlueprintStore
     {
         Objects.requireNonNull( blueprint, "blueprint must not be null" );
         final String sql = "UPDATE blueprint SET title = ?, summary_markdown = ?, status = ?, priority_levels = ?, "
-                + "updated_at = ? WHERE id = ?";
+                + "is_default = ?, updated_at = ? WHERE id = ?";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
@@ -130,13 +130,33 @@ public final class JdbcBlueprintStore implements BlueprintStore
             stmt.setString( 2, blueprint.summaryMarkdown() );
             stmt.setString( 3, blueprint.status().name() );
             stmt.setInt( 4, blueprint.priorityLevels() );
-            stmt.setString( 5, blueprint.updatedAt().toString() );
-            stmt.setString( 6, blueprint.id().toString() );
+            stmt.setInt( 5, blueprint.defaultBlueprint() ? 1 : 0 );
+            stmt.setString( 6, blueprint.updatedAt().toString() );
+            stmt.setString( 7, blueprint.id().toString() );
             return stmt.executeUpdate() > 0;
         }
         catch( final SQLException e )
         {
             throw new PersistenceException( "Failed to update blueprint: " + blueprint.id(), e );
+        }
+    }
+
+    @Override
+    public void clearDefaultForProject( final ProjectId projectId, final Instant updatedAt )
+    {
+        Objects.requireNonNull( projectId, "projectId must not be null" );
+        Objects.requireNonNull( updatedAt, "updatedAt must not be null" );
+        final String sql = "UPDATE blueprint SET is_default = 0, updated_at = ? WHERE project_id = ? AND is_default = 1";
+        try( Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement( sql ) )
+        {
+            stmt.setString( 1, updatedAt.toString() );
+            stmt.setString( 2, projectId.toString() );
+            stmt.executeUpdate();
+        }
+        catch( final SQLException e )
+        {
+            throw new PersistenceException( "Failed to clear default blueprint for project: " + projectId, e );
         }
     }
 

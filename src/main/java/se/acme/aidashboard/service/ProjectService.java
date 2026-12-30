@@ -1,11 +1,11 @@
 package se.acme.aidashboard.service;
 
-import se.acme.aidashboard.core.PriorityGatePolicy;
+import se.acme.aidashboard.core.ProjectSummaryPolicy;
 import se.acme.aidashboard.core.TeamConfigPolicy;
-import se.acme.aidashboard.domain.BlockedReason;
 import se.acme.aidashboard.domain.Blueprint;
 import se.acme.aidashboard.domain.BlueprintId;
 import se.acme.aidashboard.domain.BlueprintStatus;
+import se.acme.aidashboard.domain.BlueprintSummary;
 import se.acme.aidashboard.domain.DashboardEvent;
 import se.acme.aidashboard.domain.ModelDefinition;
 import se.acme.aidashboard.domain.Priority;
@@ -15,7 +15,8 @@ import se.acme.aidashboard.domain.ProjectStatus;
 import se.acme.aidashboard.domain.ProjectSummary;
 import se.acme.aidashboard.domain.ResourceNotFoundException;
 import se.acme.aidashboard.domain.Task;
-import se.acme.aidashboard.domain.TaskStatus;
+import se.acme.aidashboard.domain.TaskEvent;
+import se.acme.aidashboard.domain.TaskId;
 import se.acme.aidashboard.domain.TeamConfig;
 import se.acme.aidashboard.domain.TeamScopeType;
 import se.acme.aidashboard.persistence.BlueprintStore;
@@ -29,9 +30,12 @@ import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -54,6 +58,7 @@ public final class ProjectService
     private final DashboardEventPublisher eventPublisher;
     private final Clock clock;
     private final int defaultPriorityLevels;
+    private final Duration staleClaimThreshold;
 
     /**
      * Result returned when creating a project, its team config, and its default blueprint atomically.
@@ -64,6 +69,33 @@ public final class ProjectService
      */
     public record CreatedProject( Project project, Blueprint defaultBlueprint, TeamConfig team )
     {
+    }
+
+    /**
+     * Convenience constructor defaulting stale claim detection to 15 minutes.
+     */
+    public ProjectService(
+            final ProjectStore projectStore,
+            final BlueprintStore blueprintStore,
+            final TaskStore taskStore,
+            final ModelCatalogStore modelCatalogStore,
+            final TeamAssignmentStore teamAssignmentStore,
+            final TransactionBoundary transactionBoundary,
+            final DashboardEventPublisher eventPublisher,
+            final Clock clock,
+            final int defaultPriorityLevels )
+    {
+        this(
+                projectStore,
+                blueprintStore,
+                taskStore,
+                modelCatalogStore,
+                teamAssignmentStore,
+                transactionBoundary,
+                eventPublisher,
+                clock,
+                defaultPriorityLevels,
+                15 );
     }
 
     /**
@@ -78,6 +110,7 @@ public final class ProjectService
      * @param eventPublisher live event publisher; must not be {@code null}
      * @param clock UTC clock; must not be {@code null}
      * @param defaultPriorityLevels default number of priority tiers when omitted
+     * @param staleClaimMinutes idle minutes before an active claimed task is marked stale
      */
     @Inject
     public ProjectService(
@@ -89,7 +122,8 @@ public final class ProjectService
             final TransactionBoundary transactionBoundary,
             final DashboardEventPublisher eventPublisher,
             final Clock clock,
-            @ConfigProperty( name = "dashboard.default-priority-levels", defaultValue = "3" ) final int defaultPriorityLevels )
+            @ConfigProperty( name = "dashboard.default-priority-levels", defaultValue = "3" ) final int defaultPriorityLevels,
+            @ConfigProperty( name = "dashboard.stale-claim-minutes", defaultValue = "15" ) final int staleClaimMinutes )
     {
         this.projectStore = Objects.requireNonNull( projectStore, "projectStore must not be null" );
         this.blueprintStore = Objects.requireNonNull( blueprintStore, "blueprintStore must not be null" );
@@ -101,10 +135,12 @@ public final class ProjectService
         this.clock = Objects.requireNonNull( clock, "clock must not be null" );
         Priority.validateLevelCount( defaultPriorityLevels );
         this.defaultPriorityLevels = defaultPriorityLevels;
+        this.staleClaimThreshold = Duration.ofMinutes( Math.max( 1, staleClaimMinutes ) );
     }
 
     /**
-     * Lists all projects with their team configuration, blueprint counts, completion metrics, and active priority tier.
+     * Lists all projects with their team configuration, per-blueprint summaries, completion metrics, and
+     * highest-urgency active priority tier across non-archived blueprints.
      *
      * @return unmodifiable list of {@link ProjectSummary}
      */
@@ -112,45 +148,46 @@ public final class ProjectService
     {
         final List<Project> projects = projectStore.findAll();
         final List<ProjectSummary> summaries = new ArrayList<>( projects.size() );
+        final Instant now = clock.instant();
         for( final Project project : projects )
         {
             final TeamConfig team = TeamConfigPolicy.resolveEffective(
                     teamAssignmentStore.findByScope( TeamScopeType.PROJECT, project.id().value() ),
                     List.of() );
             final List<Blueprint> blueprints = blueprintStore.findByProjectId( project.id() );
-            final BlueprintId defaultBlueprintId = blueprints.isEmpty() ? null : blueprints.getFirst().id();
             final List<Task> allTasks = taskStore.findByProjectId( project.id() );
-            final int totalTasks = allTasks.size();
-            final int completedTasks = ( int ) allTasks.stream()
-                    .filter( task -> task.status().isTerminal() )
-                    .count();
-            final int completionPercent = totalTasks == 0
-                    ? 0
-                    : ( int ) Math.round( ( completedTasks * 100.0 ) / totalTasks );
-            final int awaitingUserInputCount = ( int ) allTasks.stream()
-                    .filter( task -> task.status() == TaskStatus.BLOCKED
-                            && task.blockedReason() == BlockedReason.AWAITING_USER_INPUT )
-                    .count();
-            String activePriorityTier = null;
-            if( defaultBlueprintId != null )
+            final List<TaskEvent> allEvents = taskStore.findEventsByProjectId( project.id() );
+            final Map<BlueprintId, List<Task>> tasksByBlueprint = new HashMap<>();
+            final Map<TaskId, BlueprintId> blueprintByTaskId = new HashMap<>();
+            for( final Task task : allTasks )
             {
-                final List<Task> defaultTasks = allTasks.stream()
-                        .filter( task -> defaultBlueprintId.equals( task.blueprintId() ) )
-                        .toList();
-                activePriorityTier = PriorityGatePolicy.activePriorityTier( defaultTasks )
-                        .map( Priority::label )
-                        .orElse( null );
+                tasksByBlueprint.computeIfAbsent( task.blueprintId(), k -> new ArrayList<>() ).add( task );
+                blueprintByTaskId.put( task.id(), task.blueprintId() );
             }
-            summaries.add( new ProjectSummary(
-                    project,
-                    team,
-                    defaultBlueprintId,
-                    blueprints.size(),
-                    totalTasks,
-                    completedTasks,
-                    completionPercent,
-                    activePriorityTier,
-                    awaitingUserInputCount ) );
+            final Map<BlueprintId, List<TaskEvent>> eventsByBlueprint = new HashMap<>();
+            for( final TaskEvent event : allEvents )
+            {
+                final BlueprintId owningBlueprint = blueprintByTaskId.get( event.taskId() );
+                if( owningBlueprint != null )
+                {
+                    eventsByBlueprint.computeIfAbsent( owningBlueprint, k -> new ArrayList<>() ).add( event );
+                }
+            }
+            final List<BlueprintSummary> blueprintSummaries = new ArrayList<>( blueprints.size() );
+            for( final Blueprint blueprint : blueprints )
+            {
+                final boolean hasOverride = !teamAssignmentStore
+                        .findByScope( TeamScopeType.BLUEPRINT, blueprint.id().value() )
+                        .isEmpty();
+                blueprintSummaries.add( ProjectSummaryPolicy.buildBlueprintSummary(
+                        blueprint,
+                        tasksByBlueprint.getOrDefault( blueprint.id(), List.of() ),
+                        eventsByBlueprint.getOrDefault( blueprint.id(), List.of() ),
+                        hasOverride,
+                        now,
+                        staleClaimThreshold ) );
+            }
+            summaries.add( ProjectSummaryPolicy.buildProjectSummary( project, team, blueprintSummaries ) );
         }
         return List.copyOf( summaries );
     }

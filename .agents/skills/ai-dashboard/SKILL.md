@@ -35,17 +35,20 @@ Before starting a session, ensure the local dashboard is running (`./gradlew qua
      - `models`: array of `{ "id": "<model-id>", "displayName": "<display-name>", "provider": "Antigravity" }` parsed from `agy models`
      - `replaceCatalog: true` (this disables unused placeholder models so the browser UI shows only models your Antigravity session can actually run)
    - Do this **before** calling `list_models` or `create_project` so the dashboard's **Model catalog** and team pickers update live via Server-Sent Events.
-2. **Discover the active project, blueprint, and model team**:
-   - Call `list_projects` to locate the target project and its default `blueprintId` (or use the `blueprintId` provided by the user's **Copy Orchestrator brief** prompt).
-   - Call `get_team_config` with `blueprintId` to retrieve the user-selected `orchestratorModelId`, `coderModelIds`, and `reviewerModelIds`.
-   - Call `get_blueprint` with `blueprintId` to inspect `blueprint.status` (`DRAFT`, `ACTIVE`, `PAUSED`), configured `priorityLevels`, `activePriorityTier`, and existing tasks.
+2. **Discover the active project, blueprints, and model team**:
+   - Call `list_projects` to inspect each project, its `defaultBlueprintId`, and its embedded `blueprints` list (each showing `blueprint.id`, `title`, `status`, `activePriorityTier`, `completionPercent`, and `awaitingUserInputCount`).
+   - When a project holds multiple blueprints (for example, an Engine blueprint and an Editor blueprint), call `list_blueprints` with `projectId` or use the exact `blueprintId` provided by the user's **Copy Orchestrator brief** prompt so every task and claim targets the intended blueprint.
+   - To add another workstream under an existing project instead of creating a separate project, call `create_blueprint` with `projectId`, `title`, `summaryMarkdown`, optional `priorityLevels`, and optional per-blueprint team overrides.
+   - Call `get_team_config` with `blueprintId` to retrieve the effective `orchestratorModelId`, `coderModelIds`, and `reviewerModelIds` (resolving any blueprint-level overrides on top of project defaults).
+   - Call `get_blueprint` with `blueprintId` to inspect `blueprint.status` (`DRAFT`, `ACTIVE`, `PAUSED`, `COMPLETED`, `ARCHIVED`), configured `priorityLevels`, `activePriorityTier`, and existing tasks.
 
 ## Role execution rules
 
 ### Orchestrator role
 
-- Break the blueprint into prioritized tasks (`P0` highest through `P(N-1)` lowest) using `create_task` with the configured `orchestratorModelId`.
-- Refine descriptions or reprioritize tasks with `update_task`.
+- Break the target blueprint into prioritized tasks (`P0` highest through `P(N-1)` lowest) using `create_task` with the configured `orchestratorModelId` and that blueprint's exact `blueprintId`.
+- Refine blueprint scope with `update_blueprint` (title, `summaryMarkdown`, or `priorityLevels`) and refine or reprioritize tasks with `update_task`. Priority gates stay strictly isolated per blueprint, so parallel workstreams in sibling blueprints do not block each other.
+- Inspect per-blueprint or whole-project model metrics with `get_model_telemetry` (pass `blueprintId` for single-blueprint telemetry or `projectId` for project-wide telemetry).
 - If `blueprint.status` is `DRAFT`, summarize the proposed task breakdown for the user and explicitly tell them: *"Review the blueprint at `http://127.0.0.1:8080`, click **Approve & start blueprint**, and then reply `go` here so I can start executing tasks."* The dashboard is a passive MCP control plane and does not wake up an idle session automatically.
 - Once the user confirms approval, call `get_blueprint` and `get_team_config` again to verify `blueprint.status == "ACTIVE"` and fetch the latest `coderModelIds` and `reviewerModelIds`.
 - **Drive the full priority-gated loop to completion**: Do not stop after coding a single tier. Keep coordinating Coders and Reviewers across `P0 → P1 → ... → P(N-1)` (re-dispatching Coders on `CHANGES_REQUESTED` and advancing as each tier unlocks) until `get_blueprint` reports `activePriorityTier == null` (all tasks complete), the blueprint is `PAUSED`, or a human decision is needed.

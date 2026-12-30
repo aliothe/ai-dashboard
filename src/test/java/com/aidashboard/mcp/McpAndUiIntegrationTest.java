@@ -61,7 +61,7 @@ class McpAndUiIntegrationTest
         }
         assertTrue( toolNames.containsAll( List.of(
                 "list_models", "sync_available_models", "list_projects", "create_project", "get_team_config", "get_model_telemetry",
-                "list_blueprints", "create_blueprint", "get_blueprint",
+                "list_blueprints", "create_blueprint", "update_blueprint", "get_blueprint",
                 "create_task", "update_task", "claim_next_task", "submit_for_review", "approve_task", "request_changes",
                 "block_task", "request_user_input" ) ) );
 
@@ -234,6 +234,129 @@ class McpAndUiIntegrationTest
         final JsonNode uiTelemetry = MAPPER.readTree( uiTelemetryResp.asString() );
         assertTrue( uiTelemetry.isArray() && uiTelemetry.size() >= 2 );
 
+        // 10b. Multi-blueprint workflow: create second blueprint via MCP, update via MCP, inspect summaries,
+        // per-blueprint team/telemetry/activity, and default/complete/archive/unarchive lifecycle via UI API
+        final JsonNode secondBlueprint = callToolJson( sessionId, "14b", "create_blueprint", Map.of(
+                "projectId", projectId,
+                "title", "Editor Blueprint",
+                "summaryMarkdown", "Visual editor workstream",
+                "priorityLevels", 4,
+                "reviewerOverrides", List.of( "gpt-5" ) ) );
+        final String secondBlueprintId = secondBlueprint.path( "id" ).asText();
+        assertEquals( "DRAFT", secondBlueprint.path( "status" ).asText() );
+
+        final JsonNode updatedSecond = callToolJson( sessionId, "14c", "update_blueprint", Map.of(
+                "blueprintId", secondBlueprintId,
+                "agentId", "orch-1",
+                "modelId", "claude-opus-4",
+                "title", "Editor Blueprint v2",
+                "priorityLevels", 5 ) );
+        assertEquals( "Editor Blueprint v2", updatedSecond.path( "title" ).asText() );
+        assertEquals( 5, updatedSecond.path( "priorityLevels" ).asInt() );
+        assertEquals( "DRAFT", updatedSecond.path( "status" ).asText() );
+
+        callToolJson( sessionId, "14d", "create_task", Map.of(
+                "blueprintId", secondBlueprintId,
+                "agentId", "orch-1",
+                "modelId", "claude-opus-4",
+                "title", "Editor P0 Task",
+                "priority", "P0" ) );
+
+        final List<JsonNode> mcpBlueprints = callToolJsonList( sessionId, "14e", "list_blueprints", Map.of( "projectId", projectId ) );
+        assertEquals( 2, mcpBlueprints.size() );
+        assertEquals( "P0", mcpBlueprints.get( 1 ).path( "activePriorityTier" ).asText() );
+        assertTrue( mcpBlueprints.get( 1 ).path( "blueprintOverrideApplied" ).asBoolean() );
+
+        final JsonNode bpTelemetryMcp = callToolJson( sessionId, "14f", "get_model_telemetry", Map.of(
+                "blueprintId", blueprintId ) );
+        assertEquals( projectId, bpTelemetryMcp.path( "projectId" ).asText() );
+        assertEquals( blueprintId, bpTelemetryMcp.path( "blueprintId" ).asText() );
+        assertTrue( bpTelemetryMcp.path( "models" ).size() >= 2 );
+
+        // Verify /ui/api/projects includes embedded blueprints and computes P0 across non-archived blueprints
+        final JsonNode uiProjects = MAPPER.readTree( RestAssured.given()
+                .get( "/ui/api/projects" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString() );
+        JsonNode matchedProject = null;
+        for( final JsonNode entry : uiProjects )
+        {
+            if( projectId.equals( entry.path( "project" ).path( "id" ).asText() ) )
+            {
+                matchedProject = entry;
+                break;
+            }
+        }
+        assertNotNull( matchedProject );
+        assertEquals( 2, matchedProject.path( "blueprintCount" ).asInt() );
+        assertEquals( 2, matchedProject.path( "blueprints" ).size() );
+        assertEquals( "P0", matchedProject.path( "activePriorityTier" ).asText() );
+
+        // Verify /blueprint-summaries, /team, /telemetry, /activity?blueprintId=..., /default, /complete, /archive, /unarchive
+        final JsonNode uiBpSummaries = MAPPER.readTree( RestAssured.given()
+                .get( "/ui/api/projects/" + projectId + "/blueprint-summaries" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString() );
+        assertEquals( 2, uiBpSummaries.size() );
+
+        final JsonNode uiBpTeam = MAPPER.readTree( RestAssured.given()
+                .get( "/ui/api/blueprints/" + secondBlueprintId + "/team" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString() );
+        assertEquals( "gpt-5", uiBpTeam.path( "reviewerOverrides" ).get( 0 ).asText() );
+        assertTrue( uiBpTeam.path( "coderOverrides" ).isEmpty() );
+        assertEquals( "gemini-2.5-pro", uiBpTeam.path( "projectTeam" ).path( "reviewerModelIds" ).get( 0 ).asText() );
+
+        final JsonNode uiBpTelemetry = MAPPER.readTree( RestAssured.given()
+                .get( "/ui/api/blueprints/" + blueprintId + "/telemetry" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString() );
+        assertTrue( uiBpTelemetry.isArray() && uiBpTelemetry.size() >= 2 );
+
+        final JsonNode uiBpActivity = MAPPER.readTree( RestAssured.given()
+                .get( "/ui/api/activity?limit=20&blueprintId=" + secondBlueprintId )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString() );
+        assertEquals( 1, uiBpActivity.size() );
+
+        final JsonNode newDefaultResp = MAPPER.readTree( RestAssured.given()
+                .post( "/ui/api/blueprints/" + secondBlueprintId + "/default" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString() );
+        assertTrue( newDefaultResp.path( "defaultBlueprint" ).asBoolean() );
+
+        final JsonNode completedBp = MAPPER.readTree( RestAssured.given()
+                .post( "/ui/api/blueprints/" + blueprintId + "/complete" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString() );
+        assertEquals( "COMPLETED", completedBp.path( "status" ).asText() );
+
+        RestAssured.given()
+                .post( "/ui/api/blueprints/" + secondBlueprintId + "/archive" )
+                .then()
+                .statusCode( 200 );
+        final JsonNode unarchivedBp = MAPPER.readTree( RestAssured.given()
+                .post( "/ui/api/blueprints/" + secondBlueprintId + "/unarchive" )
+                .then()
+                .statusCode( 200 )
+                .extract()
+                .asString() );
+        assertEquals( "DRAFT", unarchivedBp.path( "status" ).asText() );
+
         // 11. Verify harness approval hook endpoints, CSRF guard, and instant ASK fallback when no SSE browser is connected
         final Response settingsResp = RestAssured.given()
                 .get( "/ui/api/harness/approvals/settings" )
@@ -314,6 +437,40 @@ class McpAndUiIntegrationTest
                 "Expected successful tool call for " + toolName + ", got: " + response );
         final String text = response.path( "result" ).path( "content" ).get( 0 ).path( "text" ).asText();
         return MAPPER.readTree( text );
+    }
+
+    private List<JsonNode> callToolJsonList(
+            final String sessionId,
+            final String requestId,
+            final String toolName,
+            final Map<String, Object> arguments ) throws Exception
+    {
+        final JsonNode response = callMcp( sessionId, requestId, "tools/call", Map.of(
+                "name", toolName,
+                "arguments", arguments ) );
+        assertFalse( response.path( "result" ).path( "isError" ).asBoolean(),
+                "Expected successful tool call for " + toolName + ", got: " + response );
+        final JsonNode content = response.path( "result" ).path( "content" );
+        final List<JsonNode> items = new java.util.ArrayList<>();
+        if( content.size() == 1 )
+        {
+            final JsonNode parsed = MAPPER.readTree( content.get( 0 ).path( "text" ).asText() );
+            if( parsed.isArray() )
+            {
+                for( final JsonNode element : parsed )
+                {
+                    items.add( element );
+                }
+                return items;
+            }
+            items.add( parsed );
+            return items;
+        }
+        for( final JsonNode entry : content )
+        {
+            items.add( MAPPER.readTree( entry.path( "text" ).asText() ) );
+        }
+        return items;
     }
 
     private JsonNode callMcp(

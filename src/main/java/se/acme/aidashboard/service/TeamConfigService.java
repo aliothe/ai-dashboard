@@ -4,6 +4,7 @@ import se.acme.aidashboard.core.TeamConfigPolicy;
 import se.acme.aidashboard.domain.AgentRole;
 import se.acme.aidashboard.domain.Blueprint;
 import se.acme.aidashboard.domain.BlueprintId;
+import se.acme.aidashboard.domain.BlueprintTeamConfig;
 import se.acme.aidashboard.domain.DashboardEvent;
 import se.acme.aidashboard.domain.ModelDefinition;
 import se.acme.aidashboard.domain.ProjectId;
@@ -102,6 +103,37 @@ public final class TeamConfigService
         final Blueprint blueprint = blueprintStore.findById( blueprintId )
                 .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
         return resolveForBlueprint( blueprint );
+    }
+
+    /**
+     * Returns the resolved effective team, owning project defaults, and explicit per-role overrides for a blueprint.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @return immutable {@link BlueprintTeamConfig}
+     * @throws ResourceNotFoundException if the blueprint does not exist
+     */
+    public BlueprintTeamConfig getBlueprintTeamDetails( final BlueprintId blueprintId )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        final Blueprint blueprint = blueprintStore.findById( blueprintId )
+                .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
+        final List<TeamAssignment> projectAssignments = teamAssignmentStore.findByScope(
+                TeamScopeType.PROJECT, blueprint.projectId().value() );
+        final List<TeamAssignment> blueprintOverrides = teamAssignmentStore.findByScope(
+                TeamScopeType.BLUEPRINT, blueprint.id().value() );
+        return TeamConfigPolicy.buildBlueprintTeamConfig( projectAssignments, blueprintOverrides );
+    }
+
+    /**
+     * Checks whether a blueprint defines one or more role-level team overrides.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @return {@code true} if at least one blueprint-scoped team assignment exists
+     */
+    public boolean hasBlueprintOverride( final BlueprintId blueprintId )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        return !teamAssignmentStore.findByScope( TeamScopeType.BLUEPRINT, blueprintId.value() ).isEmpty();
     }
 
     /**

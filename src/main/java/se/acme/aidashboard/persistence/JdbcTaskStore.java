@@ -350,6 +350,67 @@ public final class JdbcTaskStore implements TaskStore
         }
     }
 
+    @Override
+    public List<TaskEvent> findRecentEventsByProjectId( final ProjectId projectId, final int limit )
+    {
+        Objects.requireNonNull( projectId, "projectId must not be null" );
+        final int safeLimit = Math.max( 1, Math.min( limit, 200 ) );
+        final String sql = "SELECT e.id, e.task_id, e.agent_id, e.agent_role, e.model_id, e.event_type, e.message, "
+                + "e.progress_percent, e.metadata_json, e.created_at "
+                + "FROM task_event e INNER JOIN task t ON e.task_id = t.id "
+                + "INNER JOIN blueprint b ON t.blueprint_id = b.id WHERE b.project_id = ? "
+                + "ORDER BY e.created_at DESC, e.id DESC LIMIT ?";
+        try( Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement( sql ) )
+        {
+            stmt.setString( 1, projectId.toString() );
+            stmt.setInt( 2, safeLimit );
+            try( ResultSet rs = stmt.executeQuery() )
+            {
+                final List<TaskEvent> events = new ArrayList<>();
+                while( rs.next() )
+                {
+                    events.add( mapEvent( rs ) );
+                }
+                return List.copyOf( events );
+            }
+        }
+        catch( final SQLException e )
+        {
+            throw new PersistenceException( "Failed to list recent task events for project: " + projectId, e );
+        }
+    }
+
+    @Override
+    public List<TaskEvent> findRecentEventsByBlueprintId( final BlueprintId blueprintId, final int limit )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        final int safeLimit = Math.max( 1, Math.min( limit, 200 ) );
+        final String sql = "SELECT e.id, e.task_id, e.agent_id, e.agent_role, e.model_id, e.event_type, e.message, "
+                + "e.progress_percent, e.metadata_json, e.created_at "
+                + "FROM task_event e INNER JOIN task t ON e.task_id = t.id WHERE t.blueprint_id = ? "
+                + "ORDER BY e.created_at DESC, e.id DESC LIMIT ?";
+        try( Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement( sql ) )
+        {
+            stmt.setString( 1, blueprintId.toString() );
+            stmt.setInt( 2, safeLimit );
+            try( ResultSet rs = stmt.executeQuery() )
+            {
+                final List<TaskEvent> events = new ArrayList<>();
+                while( rs.next() )
+                {
+                    events.add( mapEvent( rs ) );
+                }
+                return List.copyOf( events );
+            }
+        }
+        catch( final SQLException e )
+        {
+            throw new PersistenceException( "Failed to list recent task events for blueprint: " + blueprintId, e );
+        }
+    }
+
     private static Task mapTask( final ResultSet rs ) throws SQLException
     {
         final String completedAtRaw = rs.getString( "completed_at" );

@@ -92,4 +92,22 @@ public interface TaskStore
      * @return unmodifiable list of {@link TaskEvent}
      */
     List<TaskEvent> findRecentEvents( int limit );
+
+    /**
+     * Returns the most recent task events belonging to {@code projectId} ordered newest first.
+     *
+     * @param projectId project identifier; must not be {@code null}
+     * @param limit maximum number of events to return
+     * @return unmodifiable list of {@link TaskEvent}
+     */
+    List<TaskEvent> findRecentEventsByProjectId( ProjectId projectId, int limit );
+
+    /**
+     * Returns the most recent task events belonging to {@code blueprintId} ordered newest first.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @param limit maximum number of events to return
+     * @return unmodifiable list of {@link TaskEvent}
+     */
+    List<TaskEvent> findRecentEventsByBlueprintId( BlueprintId blueprintId, int limit );
 }

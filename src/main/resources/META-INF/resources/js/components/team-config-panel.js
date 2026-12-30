@@ -2,7 +2,7 @@ import { escapeHtml } from '../utils.js';
 
 /**
  * Interactive selector for 1 Orchestrator model, 1+ Coder models, and 1+ Reviewer models.
- * Supports both project-level defaults and per-blueprint overrides.
+ * Supports both project-level defaults and per-blueprint overrides with clear per-role inheritance badges.
  */
 class TeamConfigPanel extends HTMLElement {
   constructor() {
@@ -10,17 +10,49 @@ class TeamConfigPanel extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this._models = [];
     this._team = null;
-    this._scope = 'PROJECT';
+    this._teamDetails = null;
+    this._blueprintId = null;
+    this._blueprintTitle = '';
+    this._projectName = '';
     this._expanded = false;
+    this._lastSignature = '';
   }
 
-  set data({ models, team, scope, expanded }) {
-    this._models = (models || []).filter((m) => m.enabled);
-    this._team = team;
-    this._scope = scope || 'PROJECT';
+  set data({ models, team, teamDetails, blueprintId, blueprintTitle, projectName, expanded }) {
+    const nextModels = (models || []).filter((m) => m.enabled);
+    const nextTeam = teamDetails?.effectiveTeam || team || null;
+    const nextBlueprintId = blueprintId || null;
+    const nextTitle = blueprintTitle || '';
+    const nextProjectName = projectName || '';
+    const blueprintChanged = nextBlueprintId !== this._blueprintId;
+
+    const signature = JSON.stringify({
+      blueprintId: nextBlueprintId,
+      blueprintTitle: nextTitle,
+      projectName: nextProjectName,
+      team: nextTeam,
+      teamDetails: teamDetails || null,
+      modelIds: nextModels.map((m) => m.id)
+    });
+
+    this._models = nextModels;
+    this._team = nextTeam;
+    this._teamDetails = teamDetails || null;
+    this._blueprintId = nextBlueprintId;
+    this._blueprintTitle = nextTitle;
+    this._projectName = nextProjectName;
+
     if (typeof expanded === 'boolean') {
       this._expanded = expanded;
+    } else if (blueprintChanged) {
+      this._expanded = false;
     }
+
+    // Do not clobber in-progress form edits during SSE refreshes when the underlying team data hasn't changed.
+    if (this._expanded && signature === this._lastSignature) {
+      return;
+    }
+    this._lastSignature = signature;
     this.render();
   }
 
@@ -30,25 +62,45 @@ class TeamConfigPanel extends HTMLElement {
       return;
     }
     const t = this._team;
-    const isBlueprintOverride = t.blueprintOverrideApplied;
+    const d = this._teamDetails;
+    const isBlueprintOverride = Boolean(t.blueprintOverrideApplied);
+    const orchOverridden = Boolean(d?.orchestratorOverride);
+    const coderOverridden = Array.isArray(d?.coderOverrides) && d.coderOverrides.length > 0;
+    const reviewerOverridden = Array.isArray(d?.reviewerOverrides) && d.reviewerOverrides.length > 0;
+
+    const roleScopeTag = (overridden) => {
+      if (!isBlueprintOverride || !d) {
+        return '';
+      }
+      return overridden
+        ? `<span class="role-tag override" title="Overridden for this blueprint">override</span>`
+        : `<span class="role-tag inherited" title="Inherited from project defaults">inherited</span>`;
+    };
+
+    const scopeBadge = isBlueprintOverride
+      ? `<span class="override-badge">Override for &lsquo;${escapeHtml(this._blueprintTitle || 'this blueprint')}&rsquo;</span>`
+      : `<span class="inherit-badge">Project defaults (${escapeHtml(this._projectName ? `all blueprints in ${this._projectName}` : 'all blueprints')})</span>`;
 
     const summaryPills = `
       <div class="summary-bar">
         <div class="role-group">
           <span class="role-label">Orchestrator</span>
           <span class="pill orch">${escapeHtml(t.orchestratorModelId)}</span>
+          ${roleScopeTag(orchOverridden)}
         </div>
         <div class="role-group">
           <span class="role-label">Coders</span>
           ${t.coderModelIds.map((m) => `<span class="pill coder">${escapeHtml(m)}</span>`).join('')}
+          ${roleScopeTag(coderOverridden)}
         </div>
         <div class="role-group">
           <span class="role-label">Reviewers</span>
           ${t.reviewerModelIds.map((m) => `<span class="pill reviewer">${escapeHtml(m)}</span>`).join('')}
+          ${roleScopeTag(reviewerOverridden)}
         </div>
         <div class="summary-actions">
-          ${isBlueprintOverride ? `<span class="override-badge">Blueprint override active</span>` : `<span class="inherit-badge">Project defaults</span>`}
-          <button class="btn-secondary" id="toggle-edit">${this._expanded ? 'Close team editor' : 'Configure models'}</button>
+          ${scopeBadge}
+          <button type="button" class="btn-secondary" id="toggle-edit" aria-expanded="${this._expanded ? 'true' : 'false'}">${this._expanded ? 'Close team editor' : 'Configure models'}</button>
         </div>
       </div>
     `;
@@ -70,26 +122,35 @@ class TeamConfigPanel extends HTMLElement {
       `;
     }).join('');
 
+    const projectDefaultsHint = d?.projectTeam && isBlueprintOverride
+      ? `<div class="defaults-hint">
+           Project defaults: Orch <code>${escapeHtml(d.projectTeam.orchestratorModelId)}</code>
+           &middot; Coders <code>${escapeHtml(d.projectTeam.coderModelIds.join(', '))}</code>
+           &middot; Reviewers <code>${escapeHtml(d.projectTeam.reviewerModelIds.join(', '))}</code>
+         </div>`
+      : '';
+
     const editorHtml = this._expanded ? `
       <form class="editor" id="team-form">
+        ${projectDefaultsHint}
         <div class="editor-grid">
           <div class="field">
-            <label for="orch-select">Orchestrator (single model)</label>
+            <label for="orch-select">Orchestrator (single model) ${roleScopeTag(orchOverridden)}</label>
             <select id="orch-select" name="orchestrator">${orchestratorOptions}</select>
           </div>
           <div class="field">
-            <label>Coders (select 1 or more)</label>
+            <label>Coders (select 1 or more) ${roleScopeTag(coderOverridden)}</label>
             <div class="chip-grid">${renderChips('coder', t.coderModelIds)}</div>
           </div>
           <div class="field">
-            <label>Reviewers (select 1 or more)</label>
+            <label>Reviewers (select 1 or more) ${roleScopeTag(reviewerOverridden)}</label>
             <div class="chip-grid">${renderChips('reviewer', t.reviewerModelIds)}</div>
           </div>
         </div>
         <div class="editor-footer">
-          <button type="submit" class="btn-primary" data-target="PROJECT">Save as project defaults</button>
-          <button type="button" class="btn-secondary" id="save-blueprint-override">Apply as override for this blueprint</button>
-          ${isBlueprintOverride ? `<button type="button" class="btn-danger" id="clear-blueprint-override">Reset blueprint to project defaults</button>` : ''}
+          <button type="submit" class="btn-primary" data-target="PROJECT">Save as project defaults (all blueprints)</button>
+          <button type="button" class="btn-secondary" id="save-blueprint-override">Apply override for &lsquo;${escapeHtml(this._blueprintTitle || 'this blueprint')}&rsquo;</button>
+          ${isBlueprintOverride ? `<button type="button" class="btn-danger" id="clear-blueprint-override">Reset &lsquo;${escapeHtml(this._blueprintTitle || 'blueprint')}&rsquo; to project defaults</button>` : ''}
         </div>
       </form>
     ` : '';
@@ -133,9 +194,24 @@ class TeamConfigPanel extends HTMLElement {
         .pill.orch { background: var(--accent-primary-bg); color: var(--accent-primary); border: 1px solid var(--accent-primary-border); }
         .pill.coder { background: var(--accent-purple-bg); color: var(--accent-purple); border: 1px solid var(--accent-purple-border); }
         .pill.reviewer { background: var(--accent-success-bg); color: var(--accent-success); border: 1px solid var(--accent-success-border); }
+        .role-tag {
+          font-size: 10px;
+          font-weight: 600;
+          padding: 1px 6px;
+          border-radius: 4px;
+        }
+        .role-tag.override {
+          background: var(--accent-warning-bg);
+          color: var(--accent-warning);
+        }
+        .role-tag.inherited {
+          background: var(--bg-pill-neutral);
+          color: var(--text-muted);
+        }
         .summary-actions {
           display: flex;
           align-items: center;
+          flex-wrap: wrap;
           gap: 8px;
           margin-left: auto;
         }
@@ -145,6 +221,7 @@ class TeamConfigPanel extends HTMLElement {
           border-radius: 999px;
           background: var(--accent-warning-bg);
           color: var(--accent-warning);
+          border: 1px solid var(--accent-warning-border);
           font-weight: 600;
         }
         .inherit-badge {
@@ -156,13 +233,28 @@ class TeamConfigPanel extends HTMLElement {
           padding-top: 14px;
           border-top: 1px solid var(--border-subtle);
         }
+        .defaults-hint {
+          margin-bottom: 12px;
+          padding: 8px 10px;
+          border-radius: var(--radius-sm);
+          background: var(--bg-surface-elevated);
+          border: 1px solid var(--border-subtle);
+          font-size: 11px;
+          color: var(--text-secondary);
+        }
+        .defaults-hint code {
+          font-family: var(--font-mono);
+          color: var(--text-primary);
+        }
         .editor-grid {
           display: grid;
           grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
           gap: 14px;
         }
         .field label {
-          display: block;
+          display: flex;
+          align-items: center;
+          gap: 6px;
           font-size: 12px;
           font-weight: 600;
           color: var(--text-secondary);

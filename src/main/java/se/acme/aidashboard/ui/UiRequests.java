@@ -1,5 +1,7 @@
 package se.acme.aidashboard.ui;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+
 import java.util.List;
 
 /**
@@ -85,15 +87,17 @@ public final class UiRequests
      * @param coderOverrides optional coder overrides
      * @param reviewerOverrides optional reviewer overrides
      * @param startImmediately optional flag to start immediately as {@code ACTIVE}
+     * @param setAsDefault optional flag to make the new blueprint the project's default blueprint
      */
     public record CreateBlueprintRequest(
             String title,
             String summaryMarkdown,
             Integer priorityLevels,
-            String orchestratorOverride,
-            List<String> coderOverrides,
-            List<String> reviewerOverrides,
-            Boolean startImmediately )
+            @JsonAlias( "orchestratorModelId" ) String orchestratorOverride,
+            @JsonAlias( "coderModelIds" ) List<String> coderOverrides,
+            @JsonAlias( "reviewerModelIds" ) List<String> reviewerOverrides,
+            Boolean startImmediately,
+            Boolean setAsDefault )
     {
     }
 

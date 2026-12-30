@@ -10,6 +10,7 @@ import se.acme.aidashboard.persistence.TransactionBoundary
 import se.acme.aidashboard.service.BlueprintService
 import se.acme.aidashboard.service.DashboardEventPublisher
 import se.acme.aidashboard.service.ModelCatalogService
+import se.acme.aidashboard.service.ModelTelemetryService
 import se.acme.aidashboard.service.ProjectService
 import se.acme.aidashboard.service.TaskWorkflowService
 import se.acme.aidashboard.service.TeamConfigService
@@ -39,6 +40,7 @@ final class SqliteTestHarness
     final ProjectService projectService
     final BlueprintService blueprintService
     final TaskWorkflowService taskWorkflowService
+    final ModelTelemetryService modelTelemetryService
     final CapturingEventPublisher events
     final Clock clock
 
@@ -83,6 +85,7 @@ final class SqliteTestHarness
         this.projectService = new ProjectService( projectStore, blueprintStore, taskStore, modelStore, teamStore, txBoundary, events, clock, 3 )
         this.blueprintService = new BlueprintService( projectStore, blueprintStore, taskStore, modelStore, teamStore, teamConfigService, txBoundary, events, clock, 3 )
         this.taskWorkflowService = new TaskWorkflowService( blueprintStore, taskStore, teamConfigService, txBoundary, events, clock )
+        this.modelTelemetryService = new ModelTelemetryService( projectStore, blueprintStore, taskStore )
     }
 
     static final class CapturingEventPublisher implements DashboardEventPublisher

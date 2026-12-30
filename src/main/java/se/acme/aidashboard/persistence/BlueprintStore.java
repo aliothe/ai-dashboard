@@ -4,6 +4,7 @@ import se.acme.aidashboard.domain.Blueprint;
 import se.acme.aidashboard.domain.BlueprintId;
 import se.acme.aidashboard.domain.ProjectId;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -36,10 +37,18 @@ public interface BlueprintStore
     void insert( Blueprint blueprint );
 
     /**
-     * Updates an existing blueprint.
+     * Updates an existing blueprint, including its {@code defaultBlueprint} flag.
      *
      * @param blueprint updated blueprint; must not be {@code null}
      * @return {@code true} if a row was updated
      */
     boolean update( Blueprint blueprint );
+
+    /**
+     * Clears the default flag on any currently default blueprint belonging to {@code projectId}.
+     *
+     * @param projectId owning project identifier; must not be {@code null}
+     * @param updatedAt update timestamp in UTC; must not be {@code null}
+     */
+    void clearDefaultForProject( ProjectId projectId, Instant updatedAt );
 }

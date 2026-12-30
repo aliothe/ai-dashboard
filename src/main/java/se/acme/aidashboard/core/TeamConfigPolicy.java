@@ -1,6 +1,7 @@
 package se.acme.aidashboard.core;
 
 import se.acme.aidashboard.domain.AgentRole;
+import se.acme.aidashboard.domain.BlueprintTeamConfig;
 import se.acme.aidashboard.domain.DomainValidationException;
 import se.acme.aidashboard.domain.ModelDefinition;
 import se.acme.aidashboard.domain.TeamAssignment;
@@ -15,7 +16,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * Pure functional core rules for resolving, validating, and authorizing project and plan model teams.
+ * Resolves, validates, and authorizes project-level and blueprint-level model teams.
  *
  * <p>Thread safety: Stateless utility class; all methods are pure and thread-safe.</p>
  */
@@ -26,13 +27,14 @@ public final class TeamConfigPolicy
     }
 
     /**
-     * Resolves an effective {@link TeamConfig} by layering optional plan-level role overrides over project defaults.
+     * Resolves an effective {@link TeamConfig} by layering optional blueprint-level role overrides over project
+     * defaults.
      *
-     * <p>If a role has one or more plan-scoped assignments, those assignments replace the project assignments for that
-     * role; otherwise the project assignments apply.</p>
+     * <p>If a role has one or more blueprint-scoped assignments, those assignments replace the project assignments for
+     * that role; otherwise the project assignments apply.</p>
      *
      * @param projectAssignments project-level team assignments; must not be {@code null}
-     * @param planOverrides plan-level override assignments (may be empty); must not be {@code null}
+     * @param blueprintOverrides blueprint-level override assignments (may be empty); must not be {@code null}
      * @return immutable resolved {@link TeamConfig}
      * @throws DomainValidationException if any required role is missing or more than one orchestrator is configured
      */
@@ -73,6 +75,37 @@ public final class TeamConfigPolicy
                 effectiveCoders,
                 effectiveReviewers,
                 overrideApplied );
+    }
+
+    /**
+     * Builds a {@link BlueprintTeamConfig} exposing the resolved effective team, project default team, and explicit
+     * blueprint-level overrides per role.
+     *
+     * @param projectAssignments project-level team assignments; must not be {@code null}
+     * @param blueprintOverrides blueprint-level override assignments (may be empty); must not be {@code null}
+     * @return immutable {@link BlueprintTeamConfig}
+     * @throws DomainValidationException if project defaults or effective team are invalid
+     */
+    public static BlueprintTeamConfig buildBlueprintTeamConfig(
+            final List<TeamAssignment> projectAssignments,
+            final List<TeamAssignment> blueprintOverrides )
+    {
+        Objects.requireNonNull( projectAssignments, "projectAssignments must not be null" );
+        Objects.requireNonNull( blueprintOverrides, "blueprintOverrides must not be null" );
+
+        final TeamConfig projectTeam = resolveEffective( projectAssignments, List.of() );
+        final TeamConfig effectiveTeam = resolveEffective( projectAssignments, blueprintOverrides );
+        final List<String> orchestratorOverrides = modelsForRole( blueprintOverrides, AgentRole.ORCHESTRATOR );
+        final String orchestratorOverride = orchestratorOverrides.isEmpty() ? null : orchestratorOverrides.getFirst();
+        final List<String> coderOverrides = modelsForRole( blueprintOverrides, AgentRole.CODER );
+        final List<String> reviewerOverrides = modelsForRole( blueprintOverrides, AgentRole.REVIEWER );
+
+        return new BlueprintTeamConfig(
+                effectiveTeam,
+                projectTeam,
+                orchestratorOverride,
+                coderOverrides,
+                reviewerOverrides );
     }
 
     /**

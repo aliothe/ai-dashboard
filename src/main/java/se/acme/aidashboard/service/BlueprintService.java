@@ -2,12 +2,15 @@ package se.acme.aidashboard.service;
 
 import se.acme.aidashboard.core.ObservabilityPolicy;
 import se.acme.aidashboard.core.PriorityGatePolicy;
+import se.acme.aidashboard.core.ProjectSummaryPolicy;
 import se.acme.aidashboard.core.TeamConfigPolicy;
+import se.acme.aidashboard.domain.AgentRole;
 import se.acme.aidashboard.domain.Blueprint;
 import se.acme.aidashboard.domain.BlueprintAttentionSummary;
 import se.acme.aidashboard.domain.BlueprintId;
 import se.acme.aidashboard.domain.BlueprintSnapshot;
 import se.acme.aidashboard.domain.BlueprintStatus;
+import se.acme.aidashboard.domain.BlueprintSummary;
 import se.acme.aidashboard.domain.DashboardEvent;
 import se.acme.aidashboard.domain.DomainValidationException;
 import se.acme.aidashboard.domain.InvalidTaskTransitionException;
@@ -17,6 +20,7 @@ import se.acme.aidashboard.domain.ProjectId;
 import se.acme.aidashboard.domain.ResourceNotFoundException;
 import se.acme.aidashboard.domain.Task;
 import se.acme.aidashboard.domain.TaskEvent;
+import se.acme.aidashboard.domain.TaskId;
 import se.acme.aidashboard.domain.TeamAssignment;
 import se.acme.aidashboard.domain.TeamConfig;
 import se.acme.aidashboard.domain.TeamScopeType;
@@ -33,7 +37,10 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -131,6 +138,20 @@ public final class BlueprintService
     }
 
     /**
+     * Loads a single blueprint by identifier.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @return the {@link Blueprint}
+     * @throws ResourceNotFoundException if the blueprint does not exist
+     */
+    public Blueprint getBlueprint( final BlueprintId blueprintId )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        return blueprintStore.findById( blueprintId )
+                .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
+    }
+
+    /**
      * Lists all blueprints belonging to a project.
      *
      * @param projectId project identifier; must not be {@code null}
@@ -143,6 +164,57 @@ public final class BlueprintService
         projectStore.findById( projectId )
                 .orElseThrow( () -> ResourceNotFoundException.of( "Project", projectId ) );
         return blueprintStore.findByProjectId( projectId );
+    }
+
+    /**
+     * Lists enriched {@link BlueprintSummary} entries for all blueprints belonging to a project.
+     *
+     * @param projectId project identifier; must not be {@code null}
+     * @return unmodifiable list of {@link BlueprintSummary}
+     * @throws ResourceNotFoundException if the project does not exist
+     */
+    public List<BlueprintSummary> listBlueprintSummaries( final ProjectId projectId )
+    {
+        Objects.requireNonNull( projectId, "projectId must not be null" );
+        projectStore.findById( projectId )
+                .orElseThrow( () -> ResourceNotFoundException.of( "Project", projectId ) );
+        final List<Blueprint> blueprints = blueprintStore.findByProjectId( projectId );
+        if( blueprints.isEmpty() )
+        {
+            return List.of();
+        }
+        final List<Task> allTasks = taskStore.findByProjectId( projectId );
+        final List<TaskEvent> allEvents = taskStore.findEventsByProjectId( projectId );
+        final Map<BlueprintId, List<Task>> tasksByBlueprint = new HashMap<>();
+        final Map<TaskId, BlueprintId> blueprintByTaskId = new HashMap<>();
+        for( final Task task : allTasks )
+        {
+            tasksByBlueprint.computeIfAbsent( task.blueprintId(), k -> new ArrayList<>() ).add( task );
+            blueprintByTaskId.put( task.id(), task.blueprintId() );
+        }
+        final Map<BlueprintId, List<TaskEvent>> eventsByBlueprint = new HashMap<>();
+        for( final TaskEvent event : allEvents )
+        {
+            final BlueprintId owningBlueprint = blueprintByTaskId.get( event.taskId() );
+            if( owningBlueprint != null )
+            {
+                eventsByBlueprint.computeIfAbsent( owningBlueprint, k -> new ArrayList<>() ).add( event );
+            }
+        }
+        final Instant now = clock.instant();
+        final List<BlueprintSummary> summaries = new ArrayList<>( blueprints.size() );
+        for( final Blueprint blueprint : blueprints )
+        {
+            final boolean hasOverride = teamConfigService.hasBlueprintOverride( blueprint.id() );
+            summaries.add( ProjectSummaryPolicy.buildBlueprintSummary(
+                    blueprint,
+                    tasksByBlueprint.getOrDefault( blueprint.id(), List.of() ),
+                    eventsByBlueprint.getOrDefault( blueprint.id(), List.of() ),
+                    hasOverride,
+                    now,
+                    staleClaimThreshold ) );
+        }
+        return List.copyOf( summaries );
     }
 
     /**
@@ -221,6 +293,44 @@ public final class BlueprintService
             final List<String> reviewerOverrides,
             final boolean startImmediately )
     {
+        return createBlueprint(
+                projectId,
+                title,
+                summaryMarkdown,
+                priorityLevels,
+                orchestratorOverride,
+                coderOverrides,
+                reviewerOverrides,
+                startImmediately,
+                false );
+    }
+
+    /**
+     * Creates an additional blueprint under an existing project with optional per-blueprint model overrides and
+     * default-blueprint selection.
+     *
+     * @param projectId owning project identifier; must not be {@code null}
+     * @param title blueprint title
+     * @param summaryMarkdown blueprint architectural summary in Markdown
+     * @param priorityLevels optional priority tier count ({@code 1..10}); defaults to configured default
+     * @param orchestratorOverride optional orchestrator override
+     * @param coderOverrides optional coder overrides
+     * @param reviewerOverrides optional reviewer overrides
+     * @param startImmediately when {@code true}, starts in {@link BlueprintStatus#ACTIVE}; otherwise starts in {@link BlueprintStatus#DRAFT}
+     * @param setAsDefault when {@code true}, marks the new blueprint as the project's default blueprint
+     * @return persisted {@link Blueprint}
+     */
+    public Blueprint createBlueprint(
+            final ProjectId projectId,
+            final String title,
+            final String summaryMarkdown,
+            final Integer priorityLevels,
+            final String orchestratorOverride,
+            final List<String> coderOverrides,
+            final List<String> reviewerOverrides,
+            final boolean startImmediately,
+            final boolean setAsDefault )
+    {
         Objects.requireNonNull( projectId, "projectId must not be null" );
         final int resolvedLevels = Optional.ofNullable( priorityLevels ).orElse( defaultPriorityLevels );
         Priority.validateLevelCount( resolvedLevels );
@@ -228,21 +338,25 @@ public final class BlueprintService
         final Instant now = clock.instant();
         final BlueprintId blueprintId = BlueprintId.random();
         final BlueprintStatus initialStatus = startImmediately ? BlueprintStatus.ACTIVE : BlueprintStatus.DRAFT;
-        final Blueprint blueprint = new Blueprint(
-                blueprintId,
-                projectId,
-                title,
-                summaryMarkdown,
-                initialStatus,
-                resolvedLevels,
-                false,
-                now,
-                now );
 
         final Blueprint saved = transactionBoundary.inTransaction( () ->
         {
             projectStore.findById( projectId )
                     .orElseThrow( () -> ResourceNotFoundException.of( "Project", projectId ) );
+            final List<Blueprint> existingBlueprints = blueprintStore.findByProjectId( projectId );
+            final boolean hasExistingDefault = existingBlueprints.stream()
+                    .anyMatch( b -> b.defaultBlueprint() && b.status() != BlueprintStatus.ARCHIVED );
+            final boolean makeDefault = setAsDefault || !hasExistingDefault;
+            final Blueprint blueprint = new Blueprint(
+                    blueprintId,
+                    projectId,
+                    title,
+                    summaryMarkdown,
+                    initialStatus,
+                    resolvedLevels,
+                    makeDefault,
+                    now,
+                    now );
             final List<TeamAssignment> overrides = TeamConfigService.buildOverrideAssignments(
                     blueprintId, orchestratorOverride, coderOverrides, reviewerOverrides, now );
             if( !overrides.isEmpty() )
@@ -252,6 +366,10 @@ public final class BlueprintService
                 final TeamConfig effective = TeamConfigPolicy.resolveEffective( projectAssignments, overrides );
                 final List<ModelDefinition> catalog = modelCatalogStore.findAll( true );
                 TeamConfigPolicy.validateAgainstCatalog( effective, catalog );
+            }
+            if( makeDefault )
+            {
+                blueprintStore.clearDefaultForProject( projectId, now );
             }
             blueprintStore.insert( blueprint );
             if( !overrides.isEmpty() )
@@ -310,12 +428,90 @@ public final class BlueprintService
                                     + " because existing tasks belong to tier P" + nextLevels + " or lower." );
                 }
             }
+            final BlueprintStatus nextStatus = status != null ? status : existing.status();
+            final boolean archivingDefault = nextStatus == BlueprintStatus.ARCHIVED && existing.defaultBlueprint();
             final Blueprint next = new Blueprint(
                     existing.id(),
                     existing.projectId(),
                     title != null ? title : existing.title(),
                     summaryMarkdown != null ? summaryMarkdown : existing.summaryMarkdown(),
-                    status != null ? status : existing.status(),
+                    nextStatus,
+                    nextLevels,
+                    archivingDefault ? false : existing.defaultBlueprint(),
+                    existing.createdAt(),
+                    now );
+            blueprintStore.update( next );
+            if( archivingDefault )
+            {
+                promoteFallbackDefault( existing.projectId(), existing.id(), now );
+            }
+            return next;
+        } );
+
+        eventPublisher.publish( DashboardEvent.of(
+                "blueprint.updated",
+                updated.projectId(),
+                updated.id(),
+                null,
+                "Updated blueprint '" + updated.title() + "'",
+                now ) );
+        return updated;
+    }
+
+    /**
+     * Updates a blueprint's title, Markdown summary, or priority level count as an authorized {@code ORCHESTRATOR}
+     * model while preserving the blueprint's lifecycle status (agents cannot self-approve {@code DRAFT} blueprints).
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @param agentId orchestrator agent identifier; must not be blank
+     * @param modelId authorized orchestrator model ID for this blueprint
+     * @param title optional new title
+     * @param summaryMarkdown optional new summary Markdown
+     * @param priorityLevels optional new priority level count ({@code 1..10})
+     * @return updated {@link Blueprint}
+     */
+    public Blueprint updateBlueprintByAgent(
+            final BlueprintId blueprintId,
+            final String agentId,
+            final String modelId,
+            final String title,
+            final String summaryMarkdown,
+            final Integer priorityLevels )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        if( agentId == null || agentId.isBlank() )
+        {
+            throw new DomainValidationException( "agentId must not be blank" );
+        }
+        final Instant now = clock.instant();
+        final Blueprint updated = transactionBoundary.inTransaction( () ->
+        {
+            final Blueprint existing = blueprintStore.findById( blueprintId )
+                    .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
+            PriorityGatePolicy.assertBlueprintAllowsPlanning( existing );
+            final TeamConfig team = teamConfigService.resolveForBlueprint( existing );
+            TeamConfigPolicy.assertAuthorized( team, AgentRole.ORCHESTRATOR, modelId );
+
+            final int nextLevels = priorityLevels != null ? priorityLevels : existing.priorityLevels();
+            Priority.validateLevelCount( nextLevels );
+            if( nextLevels < existing.priorityLevels() )
+            {
+                final List<Task> tasks = taskStore.findByBlueprintId( blueprintId );
+                final boolean hasOutOfRangeTask = tasks.stream()
+                        .anyMatch( task -> task.priority().rank() >= nextLevels );
+                if( hasOutOfRangeTask )
+                {
+                    throw new DomainValidationException(
+                            "Cannot reduce priorityLevels to " + nextLevels
+                                    + " because existing tasks belong to tier P" + nextLevels + " or lower." );
+                }
+            }
+            final Blueprint next = new Blueprint(
+                    existing.id(),
+                    existing.projectId(),
+                    title != null ? title : existing.title(),
+                    summaryMarkdown != null ? summaryMarkdown : existing.summaryMarkdown(),
+                    existing.status(),
                     nextLevels,
                     existing.defaultBlueprint(),
                     existing.createdAt(),
@@ -329,7 +525,154 @@ public final class BlueprintService
                 updated.projectId(),
                 updated.id(),
                 null,
-                "Updated blueprint '" + updated.title() + "'",
+                agentId.trim() + " updated blueprint '" + updated.title() + "'",
+                now ) );
+        return updated;
+    }
+
+    /**
+     * Marks a non-archived blueprint as the project's default blueprint, clearing the default flag on any previous
+     * default blueprint atomically.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @return updated {@link Blueprint} with {@code defaultBlueprint == true}
+     */
+    public Blueprint setDefaultBlueprint( final BlueprintId blueprintId )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        final Instant now = clock.instant();
+        final Blueprint updated = transactionBoundary.inTransaction( () ->
+        {
+            final Blueprint existing = blueprintStore.findById( blueprintId )
+                    .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
+            if( existing.status() == BlueprintStatus.ARCHIVED )
+            {
+                throw new DomainValidationException(
+                        "Cannot set ARCHIVED blueprint '" + existing.title() + "' as default. Unarchive it first." );
+            }
+            if( existing.defaultBlueprint() )
+            {
+                return existing;
+            }
+            blueprintStore.clearDefaultForProject( existing.projectId(), now );
+            final Blueprint next = new Blueprint(
+                    existing.id(),
+                    existing.projectId(),
+                    existing.title(),
+                    existing.summaryMarkdown(),
+                    existing.status(),
+                    existing.priorityLevels(),
+                    true,
+                    existing.createdAt(),
+                    now );
+            blueprintStore.update( next );
+            return next;
+        } );
+
+        eventPublisher.publish( DashboardEvent.of(
+                "blueprint.updated",
+                updated.projectId(),
+                updated.id(),
+                null,
+                "Set default blueprint to '" + updated.title() + "'",
+                now ) );
+        return updated;
+    }
+
+    /**
+     * Marks an {@link BlueprintStatus#ACTIVE} or {@link BlueprintStatus#PAUSED} blueprint as
+     * {@link BlueprintStatus#COMPLETED}.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @return updated {@link Blueprint} in {@link BlueprintStatus#COMPLETED}
+     */
+    public Blueprint completeBlueprint( final BlueprintId blueprintId )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        final Instant now = clock.instant();
+        final Blueprint updated = transactionBoundary.inTransaction( () ->
+        {
+            final Blueprint existing = blueprintStore.findById( blueprintId )
+                    .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
+            if( existing.status() != BlueprintStatus.ACTIVE && existing.status() != BlueprintStatus.PAUSED )
+            {
+                throw new InvalidTaskTransitionException(
+                        "Cannot complete blueprint '" + existing.title() + "' from status " + existing.status()
+                                + "; expected ACTIVE or PAUSED." );
+            }
+            final Blueprint next = new Blueprint(
+                    existing.id(),
+                    existing.projectId(),
+                    existing.title(),
+                    existing.summaryMarkdown(),
+                    BlueprintStatus.COMPLETED,
+                    existing.priorityLevels(),
+                    existing.defaultBlueprint(),
+                    existing.createdAt(),
+                    now );
+            blueprintStore.update( next );
+            return next;
+        } );
+
+        eventPublisher.publish( DashboardEvent.of(
+                "blueprint.updated",
+                updated.projectId(),
+                updated.id(),
+                null,
+                "Completed blueprint '" + updated.title() + "'",
+                now ) );
+        return updated;
+    }
+
+    /**
+     * Restores an {@link BlueprintStatus#ARCHIVED} blueprint back to {@link BlueprintStatus#DRAFT}, promoting it to
+     * project default if no other default blueprint exists.
+     *
+     * @param blueprintId blueprint identifier; must not be {@code null}
+     * @return updated {@link Blueprint} in {@link BlueprintStatus#DRAFT}
+     */
+    public Blueprint unarchiveBlueprint( final BlueprintId blueprintId )
+    {
+        Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
+        final Instant now = clock.instant();
+        final Blueprint updated = transactionBoundary.inTransaction( () ->
+        {
+            final Blueprint existing = blueprintStore.findById( blueprintId )
+                    .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
+            if( existing.status() != BlueprintStatus.ARCHIVED )
+            {
+                throw new InvalidTaskTransitionException(
+                        "Cannot unarchive blueprint '" + existing.title() + "' from status " + existing.status()
+                                + "; expected ARCHIVED." );
+            }
+            final List<Blueprint> siblings = blueprintStore.findByProjectId( existing.projectId() );
+            final boolean hasDefault = siblings.stream()
+                    .anyMatch( b -> b.defaultBlueprint() && b.status() != BlueprintStatus.ARCHIVED );
+            final boolean makeDefault = !hasDefault;
+            if( makeDefault )
+            {
+                blueprintStore.clearDefaultForProject( existing.projectId(), now );
+            }
+            final Blueprint next = new Blueprint(
+                    existing.id(),
+                    existing.projectId(),
+                    existing.title(),
+                    existing.summaryMarkdown(),
+                    BlueprintStatus.DRAFT,
+                    existing.priorityLevels(),
+                    makeDefault,
+                    existing.createdAt(),
+                    now );
+            blueprintStore.update( next );
+            return next;
+        } );
+
+        eventPublisher.publish( DashboardEvent.of(
+                "blueprint.updated",
+                updated.projectId(),
+                updated.id(),
+                null,
+                "Unarchived blueprint '" + updated.title() + "' to DRAFT",
                 now ) );
         return updated;
     }
@@ -368,7 +711,8 @@ public final class BlueprintService
     }
 
     /**
-     * Archives a blueprint so it becomes read-only and hidden from active views.
+     * Archives a blueprint so it becomes read-only and hidden from active views. If the archived blueprint was the
+     * project's default, clears its default flag and promotes the oldest remaining non-archived sibling blueprint.
      *
      * @param blueprintId blueprint identifier; must not be {@code null}
      * @return updated {@link Blueprint} in {@link BlueprintStatus#ARCHIVED}
@@ -385,6 +729,7 @@ public final class BlueprintService
             {
                 return existing;
             }
+            final boolean wasDefault = existing.defaultBlueprint();
             final Blueprint next = new Blueprint(
                     existing.id(),
                     existing.projectId(),
@@ -392,10 +737,14 @@ public final class BlueprintService
                     existing.summaryMarkdown(),
                     BlueprintStatus.ARCHIVED,
                     existing.priorityLevels(),
-                    existing.defaultBlueprint(),
+                    false,
                     existing.createdAt(),
                     now );
             blueprintStore.update( next );
+            if( wasDefault )
+            {
+                promoteFallbackDefault( existing.projectId(), existing.id(), now );
+            }
             return next;
         } );
         eventPublisher.publish( DashboardEvent.of(
@@ -406,6 +755,30 @@ public final class BlueprintService
                 "Archived blueprint '" + updated.title() + "'",
                 now ) );
         return updated;
+    }
+
+    private void promoteFallbackDefault(
+            final ProjectId projectId,
+            final BlueprintId archivedBlueprintId,
+            final Instant now )
+    {
+        final List<Blueprint> siblings = blueprintStore.findByProjectId( projectId );
+        final Optional<Blueprint> fallbackOpt = ProjectSummaryPolicy.selectFallbackDefault( siblings, archivedBlueprintId );
+        if( fallbackOpt.isPresent() )
+        {
+            final Blueprint fallback = fallbackOpt.get();
+            final Blueprint promoted = new Blueprint(
+                    fallback.id(),
+                    fallback.projectId(),
+                    fallback.title(),
+                    fallback.summaryMarkdown(),
+                    fallback.status(),
+                    fallback.priorityLevels(),
+                    true,
+                    fallback.createdAt(),
+                    now );
+            blueprintStore.update( promoted );
+        }
     }
 
     private Blueprint transitionBlueprintStatus(

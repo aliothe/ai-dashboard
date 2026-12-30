@@ -1,21 +1,39 @@
 import { escapeHtml, renderSimpleMarkdown } from '../utils.js';
 
 /**
- * Displays the active blueprint metadata, DRAFT/ACTIVE/PAUSED lifecycle controls, priority gate indicator,
- * one-click Orchestrator brief copy, and blueprint switcher tabs.
+ * Displays the always-visible blueprint switcher tab bar, active blueprint metadata, lifecycle controls
+ * (Approve, Pause, Resume, Complete, Archive, Unarchive, Set as default), priority gate indicator,
+ * and one-click Orchestrator brief copy.
  */
 class BlueprintHeader extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
     this._snapshot = null;
-    this._blueprints = [];
+    this._blueprintSummaries = [];
     this._showArchived = false;
+    this._projectName = '';
   }
 
-  set data({ snapshot, blueprints }) {
+  set data({ snapshot, blueprintSummaries, blueprints, showArchived, projectName }) {
     this._snapshot = snapshot;
-    this._blueprints = blueprints || [];
+    const rawList = blueprintSummaries || blueprints || [];
+    this._blueprintSummaries = rawList.map((item) => (
+      item && item.blueprint
+        ? item
+        : {
+            blueprint: item,
+            activePriorityTier: null,
+            totalTasks: 0,
+            completedTasks: 0,
+            completionPercent: 0,
+            awaitingUserInputCount: 0,
+            needsHumanCount: 0,
+            blueprintOverrideApplied: false
+          }
+    ));
+    this._showArchived = Boolean(showArchived);
+    this._projectName = projectName || '';
     this.render();
   }
 
@@ -25,24 +43,48 @@ class BlueprintHeader extends HTMLElement {
       return;
     }
     const { blueprint, activePriorityTier, totalTasks, completedTasks, completionPercent } = this._snapshot;
-    const archivedCount = this._blueprints.filter((b) => b.status === 'ARCHIVED').length;
+    const archivedCount = this._blueprintSummaries.filter((bs) => bs.blueprint.status === 'ARCHIVED').length;
     const visibleBlueprints = this._showArchived
-      ? this._blueprints
-      : this._blueprints.filter((b) => b.status !== 'ARCHIVED' || b.id === blueprint.id);
+      ? this._blueprintSummaries
+      : this._blueprintSummaries.filter((bs) => bs.blueprint.status !== 'ARCHIVED' || bs.blueprint.id === blueprint.id);
 
-    const blueprintTabs = (visibleBlueprints.length > 1 || archivedCount > 0)
-      ? `<div class="blueprint-tabs">
-          ${visibleBlueprints.map((b) => `
-            <button class="tab ${b.id === blueprint.id ? 'active' : ''}" data-blueprint-id="${escapeHtml(b.id)}">
-              <span>${escapeHtml(b.title)}</span>
-              <span class="tab-status ${b.status.toLowerCase()}">${escapeHtml(b.status)}</span>
-              <span class="tab-badge">${b.priorityLevels} tiers</span>
-            </button>
-          `).join('')}
-          <button class="tab add-tab" id="add-blueprint-tab">+ Add blueprint</button>
-          ${archivedCount > 0 ? `<button class="tab archive-toggle" id="toggle-archived">${this._showArchived ? 'Hide archived' : `Show archived (${archivedCount})`}</button>` : ''}
-        </div>`
-      : '';
+    const blueprintTabs = `
+      <div class="blueprint-bar">
+        <div class="blueprint-tabs" role="tablist" aria-label="Blueprints in ${escapeHtml(this._projectName || 'project')}">
+          ${visibleBlueprints.map((bs) => {
+            const b = bs.blueprint;
+            const isActive = b.id === blueprint.id;
+            const progressText = bs.activePriorityTier
+              ? `${bs.activePriorityTier} · ${bs.completedTasks}/${bs.totalTasks}`
+              : (bs.totalTasks > 0 ? `${bs.completedTasks}/${bs.totalTasks}` : `${b.priorityLevels} tiers`);
+            const attentionPill = bs.awaitingUserInputCount > 0
+              ? `<span class="tab-waiting" title="${bs.awaitingUserInputCount} task(s) waiting on you"><span class="pulse-dot"></span>${bs.awaitingUserInputCount}</span>`
+              : (bs.needsHumanCount > 0
+                  ? `<span class="tab-attention" title="${bs.needsHumanCount} item(s) need attention">!${bs.needsHumanCount}</span>`
+                  : '');
+            return `
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${isActive ? 'true' : 'false'}"
+                class="tab ${isActive ? 'active' : ''} ${b.status === 'ARCHIVED' ? 'is-archived' : ''}"
+                data-blueprint-id="${escapeHtml(b.id)}"
+              >
+                ${b.defaultBlueprint ? `<span class="default-star" title="Default blueprint">&#9733;</span>` : ''}
+                <span class="tab-title">${escapeHtml(b.title)}</span>
+                <span class="tab-status ${b.status.toLowerCase()}">${escapeHtml(b.status)}</span>
+                <span class="tab-badge">${escapeHtml(progressText)}</span>
+                ${attentionPill}
+              </button>
+            `;
+          }).join('')}
+        </div>
+        <div class="blueprint-bar-actions">
+          <button type="button" class="tab add-tab" id="add-blueprint-tab">+ New blueprint</button>
+          ${archivedCount > 0 ? `<button type="button" class="tab archive-toggle" id="toggle-archived" aria-pressed="${this._showArchived ? 'true' : 'false'}">${this._showArchived ? 'Hide archived' : `Show archived (${archivedCount})`}</button>` : ''}
+        </div>
+      </div>
+    `;
 
     const statusBadgeText = {
       DRAFT: 'Draft · Awaiting approval',
@@ -54,11 +96,19 @@ class BlueprintHeader extends HTMLElement {
 
     let lifecycleButtons = '';
     if (blueprint.status === 'DRAFT') {
-      lifecycleButtons = `<button class="action-btn approve" id="approve-blueprint-btn">Approve &amp; start blueprint</button>`;
+      lifecycleButtons = `<button type="button" class="action-btn approve" id="approve-blueprint-btn">Approve &amp; start blueprint</button>`;
     } else if (blueprint.status === 'ACTIVE') {
-      lifecycleButtons = `<button class="action-btn pause" id="pause-blueprint-btn">Pause claiming</button>`;
+      lifecycleButtons = `
+        <button type="button" class="action-btn pause" id="pause-blueprint-btn">Pause claiming</button>
+        <button type="button" class="action-btn" id="complete-blueprint-btn">Complete</button>
+      `;
     } else if (blueprint.status === 'PAUSED') {
-      lifecycleButtons = `<button class="action-btn approve" id="resume-blueprint-btn">Resume blueprint</button>`;
+      lifecycleButtons = `
+        <button type="button" class="action-btn approve" id="resume-blueprint-btn">Resume blueprint</button>
+        <button type="button" class="action-btn" id="complete-blueprint-btn">Complete</button>
+      `;
+    } else if (blueprint.status === 'ARCHIVED') {
+      lifecycleButtons = `<button type="button" class="action-btn approve" id="unarchive-blueprint-btn">Unarchive to draft</button>`;
     }
 
     let gateBanner = '';
@@ -78,7 +128,13 @@ class BlueprintHeader extends HTMLElement {
       gateBanner = `
         <div class="gate archived">
           <span class="dot"></span>
-          <span><strong>Archived blueprint:</strong> Read-only historical snapshot.</span>
+          <span><strong>Archived blueprint:</strong> Read-only historical snapshot. Click <strong>Unarchive to draft</strong> to reopen it.</span>
+        </div>`;
+    } else if (blueprint.status === 'COMPLETED') {
+      gateBanner = `
+        <div class="gate complete">
+          <span class="dot"></span>
+          <span><strong>Blueprint completed:</strong> Marked complete (${completedTasks}/${totalTasks} tasks done).</span>
         </div>`;
     } else if (activePriorityTier) {
       gateBanner = `
@@ -104,13 +160,31 @@ class BlueprintHeader extends HTMLElement {
           padding: 16px 18px;
           box-shadow: var(--shadow-sm);
         }
-        .blueprint-tabs {
+        .blueprint-bar {
           display: flex;
-          flex-wrap: wrap;
-          gap: 6px;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
           margin-bottom: 14px;
           padding-bottom: 12px;
           border-bottom: 1px solid var(--border-subtle);
+          flex-wrap: wrap;
+        }
+        .blueprint-tabs {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex: 1 1 320px;
+          min-width: 0;
+          overflow-x: auto;
+          padding-bottom: 2px;
+          scrollbar-width: thin;
+        }
+        .blueprint-bar-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-shrink: 0;
         }
         .tab {
           background: var(--bg-surface-elevated);
@@ -124,6 +198,8 @@ class BlueprintHeader extends HTMLElement {
           display: inline-flex;
           align-items: center;
           gap: 6px;
+          white-space: nowrap;
+          flex-shrink: 0;
         }
         .tab:hover {
           background: var(--bg-surface-hover);
@@ -139,11 +215,31 @@ class BlueprintHeader extends HTMLElement {
           color: var(--accent-primary);
           border-color: var(--accent-primary-border);
         }
-        .tab.add-tab, .tab.archive-toggle {
+        .tab.is-archived {
+          opacity: 0.78;
+        }
+        .tab.add-tab {
+          background: var(--bg-surface-elevated);
+          border-style: dashed;
+          border-color: var(--accent-primary-border);
+          color: var(--accent-primary);
+        }
+        .tab.add-tab:hover {
+          background: var(--accent-primary-bg);
+        }
+        .tab.archive-toggle {
           background: transparent;
           border-style: dashed;
         }
-        .tab.archive-toggle { margin-left: auto; }
+        .default-star {
+          color: var(--accent-warning);
+          font-size: 11px;
+        }
+        .tab-title {
+          max-width: 190px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
         .tab-status {
           font-family: var(--font-mono);
           font-size: 10px;
@@ -155,10 +251,44 @@ class BlueprintHeader extends HTMLElement {
         .tab-status.draft { background: var(--accent-purple-bg); color: var(--accent-purple); }
         .tab-status.active { background: var(--accent-success-bg); color: var(--accent-success); }
         .tab-status.paused { background: var(--accent-warning-bg); color: var(--accent-warning); }
+        .tab-status.completed { background: var(--accent-primary-bg); color: var(--accent-primary); }
         .tab-badge {
           font-size: 11px;
           font-family: var(--font-mono);
           color: var(--text-muted);
+        }
+        .tab-waiting {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          font-family: var(--font-mono);
+          font-size: 10px;
+          font-weight: 700;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: var(--accent-warning-bg);
+          color: var(--accent-warning);
+          border: 1px solid var(--accent-warning);
+        }
+        .tab-attention {
+          font-family: var(--font-mono);
+          font-size: 10px;
+          font-weight: 700;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: var(--accent-danger-bg);
+          color: var(--accent-danger);
+        }
+        .pulse-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: currentColor;
+          animation: bp-tab-pulse 1.4s infinite;
+        }
+        @keyframes bp-tab-pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.35; }
         }
         .top {
           display: flex;
@@ -173,6 +303,14 @@ class BlueprintHeader extends HTMLElement {
           flex-wrap: wrap;
           gap: 8px;
           margin-bottom: 4px;
+        }
+        .project-crumb {
+          font-size: 11px;
+          font-weight: 600;
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+          color: var(--text-muted);
+          margin-bottom: 3px;
         }
         h1 {
           margin: 0;
@@ -191,8 +329,17 @@ class BlueprintHeader extends HTMLElement {
         .status-pill.draft { background: var(--accent-purple-bg); color: var(--accent-purple); border-color: var(--accent-purple-border); }
         .status-pill.active { background: var(--accent-success-bg); color: var(--accent-success); border-color: var(--accent-success-border); }
         .status-pill.paused { background: var(--accent-warning-bg); color: var(--accent-warning); border-color: var(--accent-warning-border); }
-        .status-pill.completed { background: var(--accent-success-bg); color: var(--accent-success); border-color: var(--accent-success-border); }
+        .status-pill.completed { background: var(--accent-primary-bg); color: var(--accent-primary); border-color: var(--accent-primary-border); }
         .status-pill.archived { background: var(--bg-pill-neutral); color: var(--text-secondary); border-color: var(--border-strong); }
+        .default-pill {
+          font-size: 11px;
+          font-weight: 600;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: var(--accent-warning-bg);
+          color: var(--accent-warning);
+          border: 1px solid var(--accent-warning-border);
+        }
         .summary-box {
           margin-top: 10px;
           padding: 12px 14px;
@@ -330,9 +477,11 @@ class BlueprintHeader extends HTMLElement {
       ${blueprintTabs}
       <div class="top">
         <div>
+          ${this._projectName ? `<div class="project-crumb">${escapeHtml(this._projectName)}</div>` : ''}
           <div class="title-row">
             <h1>${escapeHtml(blueprint.title)}</h1>
             <span class="status-pill ${blueprint.status.toLowerCase()}">${escapeHtml(statusBadgeText)}</span>
+            ${blueprint.defaultBlueprint ? `<span class="default-pill">&#9733; Default</span>` : ''}
           </div>
           ${blueprint.summaryMarkdown && blueprint.summaryMarkdown.trim()
             ? `<div class="summary-box">${renderSimpleMarkdown(blueprint.summaryMarkdown)}</div>`
@@ -340,11 +489,11 @@ class BlueprintHeader extends HTMLElement {
         </div>
         <div class="actions">
           ${lifecycleButtons}
-          ${blueprint.status !== 'ARCHIVED' ? `<button class="action-btn primary" id="add-task-btn">+ Add task</button>` : ''}
-          <button class="action-btn" id="copy-brief-btn">Copy Orchestrator brief</button>
-          ${visibleBlueprints.length <= 1 && archivedCount === 0 ? `<button class="action-btn" id="add-blueprint-btn">+ Add blueprint</button>` : ''}
-          <button class="action-btn" id="edit-blueprint-btn">Blueprint settings (${blueprint.priorityLevels} priorities)</button>
-          ${blueprint.status !== 'ARCHIVED' ? `<button class="action-btn" id="archive-blueprint-btn">Archive</button>` : ''}
+          ${blueprint.status !== 'ARCHIVED' ? `<button type="button" class="action-btn primary" id="add-task-btn">+ Add task</button>` : ''}
+          <button type="button" class="action-btn" id="copy-brief-btn">Copy Orchestrator brief</button>
+          <button type="button" class="action-btn" id="edit-blueprint-btn">Settings (${blueprint.priorityLevels} tiers)</button>
+          ${!blueprint.defaultBlueprint && blueprint.status !== 'ARCHIVED' ? `<button type="button" class="action-btn" id="set-default-blueprint-btn">Set as default</button>` : ''}
+          ${blueprint.status !== 'ARCHIVED' ? `<button type="button" class="action-btn" id="archive-blueprint-btn">Archive</button>` : ''}
         </div>
       </div>
       <div class="progress-row">
@@ -366,32 +515,56 @@ class BlueprintHeader extends HTMLElement {
     this.shadowRoot.getElementById('resume-blueprint-btn')?.addEventListener('click', () => {
       this.dispatchEvent(new CustomEvent('resume-blueprint', { detail: { blueprintId: blueprint.id }, bubbles: true, composed: true }));
     });
+    this.shadowRoot.getElementById('complete-blueprint-btn')?.addEventListener('click', () => {
+      this.dispatchEvent(new CustomEvent('complete-blueprint', { detail: { blueprintId: blueprint.id }, bubbles: true, composed: true }));
+    });
     this.shadowRoot.getElementById('archive-blueprint-btn')?.addEventListener('click', () => {
       this.dispatchEvent(new CustomEvent('archive-blueprint', { detail: { blueprintId: blueprint.id }, bubbles: true, composed: true }));
+    });
+    this.shadowRoot.getElementById('unarchive-blueprint-btn')?.addEventListener('click', () => {
+      this.dispatchEvent(new CustomEvent('unarchive-blueprint', { detail: { blueprintId: blueprint.id }, bubbles: true, composed: true }));
+    });
+    this.shadowRoot.getElementById('set-default-blueprint-btn')?.addEventListener('click', () => {
+      this.dispatchEvent(new CustomEvent('set-default-blueprint', { detail: { blueprintId: blueprint.id }, bubbles: true, composed: true }));
     });
     this.shadowRoot.getElementById('copy-brief-btn')?.addEventListener('click', () => {
       this.dispatchEvent(new CustomEvent('copy-orchestrator-brief', { bubbles: true, composed: true }));
     });
-    const addBlueprintBtn = this.shadowRoot.getElementById('add-blueprint-btn') || this.shadowRoot.getElementById('add-blueprint-tab');
-    if (addBlueprintBtn) {
-      addBlueprintBtn.addEventListener('click', () => {
-        this.dispatchEvent(new CustomEvent('open-new-blueprint', { bubbles: true, composed: true }));
-      });
-    }
-    this.shadowRoot.getElementById('toggle-archived')?.addEventListener('click', () => {
-      this._showArchived = !this._showArchived;
-      this.render();
+    this.shadowRoot.getElementById('add-blueprint-tab')?.addEventListener('click', () => {
+      this.dispatchEvent(new CustomEvent('open-new-blueprint', { bubbles: true, composed: true }));
     });
-    this.shadowRoot.getElementById('edit-blueprint-btn').addEventListener('click', () => {
+    this.shadowRoot.getElementById('toggle-archived')?.addEventListener('click', () => {
+      this.dispatchEvent(new CustomEvent('toggle-show-archived', { bubbles: true, composed: true }));
+    });
+    this.shadowRoot.getElementById('edit-blueprint-btn')?.addEventListener('click', () => {
       this.dispatchEvent(new CustomEvent('open-edit-blueprint', { detail: { blueprint }, bubbles: true, composed: true }));
     });
-    this.shadowRoot.querySelectorAll('.tab[data-blueprint-id]').forEach((tab) => {
+    const tabs = [...this.shadowRoot.querySelectorAll('.tab[data-blueprint-id]')];
+    tabs.forEach((tab, idx) => {
       tab.addEventListener('click', () => {
         this.dispatchEvent(new CustomEvent('select-blueprint', {
           detail: { blueprintId: tab.dataset.blueprintId },
           bubbles: true,
           composed: true
         }));
+      });
+      tab.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') {
+          return;
+        }
+        e.preventDefault();
+        const nextIdx = e.key === 'ArrowRight'
+          ? (idx + 1) % tabs.length
+          : (idx - 1 + tabs.length) % tabs.length;
+        const nextTab = tabs[nextIdx];
+        if (nextTab) {
+          nextTab.focus();
+          this.dispatchEvent(new CustomEvent('select-blueprint', {
+            detail: { blueprintId: nextTab.dataset.blueprintId },
+            bubbles: true,
+            composed: true
+          }));
+        }
       });
     });
   }
