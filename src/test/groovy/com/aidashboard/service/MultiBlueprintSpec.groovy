@@ -48,6 +48,22 @@ class MultiBlueprintSpec extends Specification
         engineBlueprint = created.defaultBlueprint()
     }
 
+    def "a worker cannot change to a different eligible model during a claim"()
+    {
+        given:
+        def workflow = harness.taskWorkflowService
+        def id = workflow.createTask( engineBlueprint.id(), "orch", AgentRole.ORCHESTRATOR,
+                "claude-opus-4", "Stable model", "", Priority.ofRank( 0 ) ).task().id()
+        Task claim = workflow.startTask( id, "coder", "claude-sonnet-4" )
+
+        when:
+        workflow.submitForReview( id, "coder", "qwen2.5-coder-32b", claim.claimId(), "Changed model" )
+
+        then:
+        thrown( InvalidTaskTransitionException )
+        workflow.submitForReview( id, "coder", "claude-sonnet-4", claim.claimId(), "Original model" ).coderAgent() == "coder"
+    }
+
     def "sibling blueprints maintain isolated priority gates, independent progress summaries, and accurate project rollups"()
     {
         given: "a second active blueprint (Editor) with its own priority levels and reviewer override"
@@ -76,9 +92,11 @@ class MultiBlueprintSpec extends Specification
         claimedEditor.id() == editorP1.id()
 
         when: "Engine P0 is completed and approved while Editor still has open P1 work"
-        harness.taskWorkflowService.startTask( engineP0.id(), "coder-eng", "qwen2.5-coder-32b" )
-        harness.taskWorkflowService.submitForReview( engineP0.id(), "coder-eng", "qwen2.5-coder-32b", "Done" )
-        harness.taskWorkflowService.approveTask( engineP0.id(), "rev-eng", "gemini-2.5-pro", "LGTM" )
+        Task engineP0Claim = harness.taskWorkflowService.startTask( engineP0.id(), "coder-eng", "qwen2.5-coder-32b" )
+        harness.taskWorkflowService.submitForReview( engineP0.id(), "coder-eng", "qwen2.5-coder-32b", engineP0Claim.claimId(), "Done" )
+        Task engineReviewClaim = harness.taskWorkflowService.claimNextTask(
+                engineBlueprint.id(), "rev-eng", AgentRole.REVIEWER, "gemini-2.5-pro" ).orElseThrow()
+        harness.taskWorkflowService.approveTask( engineP0.id(), "rev-eng", "gemini-2.5-pro", engineReviewClaim.claimId(), "LGTM" )
 
         ProjectSummary projectSummary = harness.projectService.listProjectSummaries().first()
         List<BlueprintSummary> bpSummaries = harness.blueprintService.listBlueprintSummaries( projectId )
@@ -210,13 +228,17 @@ class MultiBlueprintSpec extends Specification
                 editor.id(), "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "Editor task", "", Priority.ofRank( 0 ) ).task()
 
-        harness.taskWorkflowService.startTask( engTask.id(), "c1", "claude-sonnet-4" )
-        harness.taskWorkflowService.submitForReview( engTask.id(), "c1", "claude-sonnet-4", "Engine ready" )
-        harness.taskWorkflowService.approveTask( engTask.id(), "r1", "gemini-2.5-pro", "Approved" )
+        Task engTaskClaim = harness.taskWorkflowService.startTask( engTask.id(), "c1", "claude-sonnet-4" )
+        harness.taskWorkflowService.submitForReview( engTask.id(), "c1", "claude-sonnet-4", engTaskClaim.claimId(), "Engine ready" )
+        Task r1Claim = harness.taskWorkflowService.claimNextTask(
+                engineBlueprint.id(), "r1", AgentRole.REVIEWER, "gemini-2.5-pro" ).orElseThrow()
+        harness.taskWorkflowService.approveTask( engTask.id(), "r1", "gemini-2.5-pro", r1Claim.claimId(), "Approved" )
 
-        harness.taskWorkflowService.startTask( edTask.id(), "c2", "qwen2.5-coder-32b" )
-        harness.taskWorkflowService.submitForReview( edTask.id(), "c2", "qwen2.5-coder-32b", "Editor ready" )
-        harness.taskWorkflowService.approveTask( edTask.id(), "r2", "gpt-5", "Approved" )
+        Task edTaskClaim = harness.taskWorkflowService.startTask( edTask.id(), "c2", "qwen2.5-coder-32b" )
+        harness.taskWorkflowService.submitForReview( edTask.id(), "c2", "qwen2.5-coder-32b", edTaskClaim.claimId(), "Editor ready" )
+        Task r2Claim = harness.taskWorkflowService.claimNextTask(
+                editor.id(), "r2", AgentRole.REVIEWER, "gpt-5" ).orElseThrow()
+        harness.taskWorkflowService.approveTask( edTask.id(), "r2", "gpt-5", r2Claim.claimId(), "Approved" )
 
         when: "fetching BlueprintTeamConfig for Editor"
         BlueprintTeamConfig teamDetails = harness.teamConfigService.getBlueprintTeamDetails( editor.id() )

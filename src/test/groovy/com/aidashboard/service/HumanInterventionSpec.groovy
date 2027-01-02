@@ -5,6 +5,7 @@ import se.acme.aidashboard.domain.BlockedReason
 import se.acme.aidashboard.domain.BlueprintId
 import se.acme.aidashboard.domain.Priority
 import se.acme.aidashboard.domain.Task
+import se.acme.aidashboard.domain.TaskEvidence
 import se.acme.aidashboard.domain.TaskEvent
 import se.acme.aidashboard.domain.TaskStatus
 import com.aidashboard.support.SqliteTestHarness
@@ -89,8 +90,8 @@ class HumanInterventionSpec extends Specification
         events.any { it.eventType() == "HUMAN_GUIDANCE" && it.message() == "Use strict UTF-8 decoding" }
 
         when: "coder claims and progresses, then human releases the crashed claim"
-        harness.taskWorkflowService.startTask( p0.id(), "coder-1", "claude-sonnet-4" )
-        harness.taskWorkflowService.reportProgress( p0.id(), "coder-1", "claude-sonnet-4", 40, "Tokenizer done" )
+        Task coderClaim = harness.taskWorkflowService.startTask( p0.id(), "coder-1", "claude-sonnet-4" )
+        harness.taskWorkflowService.reportProgress( p0.id(), "coder-1", "claude-sonnet-4", coderClaim.claimId(), 40, "Tokenizer done" )
         Task releasedCoder = harness.taskWorkflowService.releaseClaim( p0.id(), "local-user", "Coder crashed" )
 
         then: "task returns to TODO without losing progress percentage"
@@ -99,14 +100,18 @@ class HumanInterventionSpec extends Specification
         releasedCoder.progressPercent() == 40
 
         when: "another coder finishes and submits for review, reviewer claims, human releases reviewer claim, then human requests changes"
-        harness.taskWorkflowService.startTask( p0.id(), "coder-2", "claude-sonnet-4" )
-        harness.taskWorkflowService.submitForReview( p0.id(), "coder-2", "claude-sonnet-4", "Done" )
+        Task nextClaim = harness.taskWorkflowService.startTask( p0.id(), "coder-2", "claude-sonnet-4" )
+        TaskEvidence evidence = new TaskEvidence( "main", [ "Parser.java" ], "./gradlew test", "Passed", "" )
+        harness.taskWorkflowService.submitForReview(
+                p0.id(), "coder-2", "claude-sonnet-4", nextClaim.claimId(), "Done", evidence )
         harness.taskWorkflowService.claimNextTask( blueprintId, "rev-1", AgentRole.REVIEWER, "gemini-2.5-pro" )
         Task releasedRev = harness.taskWorkflowService.releaseClaim( p0.id(), "local-user", "Reviewer timed out" )
 
         then:
         releasedRev.status() == TaskStatus.IN_REVIEW
         releasedRev.reviewerAgent() == null
+        releasedRev.claimId() == null
+        releasedRev.evidence() == evidence
 
         when: "human requests changes, coder resubmits, and human approves as reviewer"
         Task changes = harness.taskWorkflowService.requestChangesAsHuman( p0.id(), "local-user", "Handle empty input" )
@@ -115,8 +120,9 @@ class HumanInterventionSpec extends Specification
         changes.status() == TaskStatus.TODO
 
         when:
-        harness.taskWorkflowService.startTask( p0.id(), "coder-2", "claude-sonnet-4" )
-        harness.taskWorkflowService.submitForReview( p0.id(), "coder-2", "claude-sonnet-4", "Empty input handled" )
+        Task revisedClaim = harness.taskWorkflowService.startTask( p0.id(), "coder-2", "claude-sonnet-4" )
+        harness.taskWorkflowService.submitForReview(
+                p0.id(), "coder-2", "claude-sonnet-4", revisedClaim.claimId(), "Empty input handled" )
         TaskWorkflowService.TerminalTransitionResult approved = harness.taskWorkflowService.approveTaskAsHuman(
                 p0.id(), "local-user", "Verified locally" )
 
@@ -133,12 +139,12 @@ class HumanInterventionSpec extends Specification
         Task p0 = harness.taskWorkflowService.createTask(
                 blueprintId, "orch", AgentRole.ORCHESTRATOR, "claude-opus-4",
                 "Choose database engine", "", Priority.ofRank( 0 ) ).task()
-        harness.taskWorkflowService.startTask( p0.id(), "coder-1", "claude-sonnet-4" )
+        Task coderClaim = harness.taskWorkflowService.startTask( p0.id(), "coder-1", "claude-sonnet-4" )
 
         when: "agent requests user input on the task"
         Task waiting = harness.taskWorkflowService.blockTask(
                 p0.id(), "coder-1", AgentRole.CODER, "claude-sonnet-4",
-                BlockedReason.AWAITING_USER_INPUT, "Should we use SQLite WAL or PostgreSQL?" )
+                coderClaim.claimId(), BlockedReason.AWAITING_USER_INPUT, "Should we use SQLite WAL or PostgreSQL?" )
 
         then:
         waiting.status() == TaskStatus.BLOCKED

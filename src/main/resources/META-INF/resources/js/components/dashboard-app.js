@@ -1,4 +1,6 @@
+import './message-inbox.js';
 import { api } from '../api-client.js';
+import { buildOrchestratorBrief, modelLabel } from '../orchestrator-brief.js';
 import { DashboardEventClient } from '../event-store.js';
 import { escapeHtml, formatDuration } from '../utils.js';
 
@@ -476,11 +478,16 @@ class DashboardApp extends HTMLElement {
   _bindEvents() {
     this._eventClient.addEventListener('connection-change', (e) => {
       this._sseConnected = e.detail.connected;
+      if (this._sseConnected) this.shadowRoot.getElementById('message-inbox').refresh();
       this.syncHeader();
     });
 
     this._eventClient.addEventListener('dashboard-event', (e) => {
       const ev = e.detail;
+      if (ev.type === 'message.updated') {
+        this.shadowRoot.getElementById('message-inbox').refresh();
+        return;
+      }
       if (this._eventMatchesActivityScope(ev)) {
         this._activity = [
           {
@@ -496,11 +503,30 @@ class DashboardApp extends HTMLElement {
       this._scheduleRefresh();
     });
 
+    this.shadowRoot.addEventListener('message-count', (event) => {
+      const button = this.shadowRoot.getElementById('messages-tab');
+      button.textContent = event.detail ? `Messages (${event.detail} unread)` : 'Messages';
+    });
+    this.shadowRoot.addEventListener('message-context', async ({ detail }) => {
+      const { projectId, blueprintId, taskId } = detail;
+      if (!projectId) return;
+      this.showMessages(false);
+      await this._selectProjectAndBlueprint(projectId, blueprintId);
+      if (taskId && this._snapshot?.blueprint.id === blueprintId) {
+        const task = this._snapshot.tiers.flatMap((tier) => tier.tasks).find((item) => item.id === taskId);
+        if (task) {
+          this.shadowRoot.dispatchEvent(new CustomEvent('select-task', { detail: { task } }));
+        }
+      }
+    });
+
     this.shadowRoot.addEventListener('select-project', async (e) => {
+      this.showMessages(false);
       await this._selectProjectAndBlueprint(e.detail.projectId, null);
     });
 
     this.shadowRoot.addEventListener('select-project-blueprint', async (e) => {
+      this.showMessages(false);
       const { projectId, blueprintId } = e.detail;
       const inFlightOtherProject = Boolean(this._pendingProjectId) && this._pendingProjectId !== projectId;
       if (projectId === this._selectedProjectId && !inFlightOtherProject) {
@@ -760,8 +786,8 @@ class DashboardApp extends HTMLElement {
       }
     });
 
-    this.shadowRoot.addEventListener('copy-orchestrator-brief', async () => {
-      await this.copyOrchestratorBrief();
+    this.shadowRoot.addEventListener('copy-orchestrator-brief', async (e) => {
+      await this.copyOrchestratorBrief(e.detail);
     });
   }
 
@@ -769,46 +795,20 @@ class DashboardApp extends HTMLElement {
     return this._projects.find((p) => p.project.id === this._selectedProjectId) || null;
   }
 
-  async copyOrchestratorBrief() {
-    if (!this._snapshot) {
+  async copyOrchestratorBrief({ blueprintId, harness }) {
+    if (this._snapshot?.blueprint.id !== blueprintId) {
       return;
     }
     const { blueprint, effectiveTeam } = this._snapshot;
     const projectSummary = this._projects.find((p) => p.project.id === blueprint.projectId);
     const projectName = projectSummary?.project?.name || blueprint.projectId;
-    const nonArchivedCount = this._blueprintSummaries.filter((bs) => bs.blueprint.status !== 'ARCHIVED').length;
-    const multiBlueprintNote = nonArchivedCount > 1
-      ? `- Multi-blueprint project: This project has ${nonArchivedCount} active/open blueprints. Always pass blueprintId="${blueprint.id}" explicitly so all tasks and claims stay scoped to "${blueprint.title}".`
-      : null;
-    const brief = [
-      `# Orchestrator brief: ${projectName} / ${blueprint.title}`,
-      '',
-      `- MCP Server URL: ${window.location.origin}/mcp`,
-      `- Project: ${projectName} (${blueprint.projectId})`,
-      `- Blueprint: ${blueprint.title} (${blueprint.id})`,
-      `- Blueprint status: ${blueprint.status}${blueprint.defaultBlueprint ? ' (project default)' : ''}`,
-      `- Priority levels: ${blueprint.priorityLevels} (P0 highest .. P${blueprint.priorityLevels - 1} lowest)`,
-      `- Orchestrator model: ${effectiveTeam.orchestratorModelId}`,
-      `- Authorized Coder models: ${effectiveTeam.coderModelIds.join(', ')}`,
-      `- Authorized Reviewer models: ${effectiveTeam.reviewerModelIds.join(', ')}`,
-      ...(multiBlueprintNote ? [multiBlueprintNote] : []),
-      '',
-      '## Blueprint overview',
-      blueprint.summaryMarkdown || '(No summary provided yet)',
-      '',
-      '## MCP workflow instructions',
-      '0. Follow the ai-dashboard skill. In /swarm, act as the Coordinator-as-MCP-bridge: the coordinator handles all ai-dashboard MCP calls using each worker\'s real agentId and pinned modelId while Coder and Reviewer workers stay inside the workspace without calling MCP or reading ~/.gemini/.',
-      `1. Call get_blueprint(blueprintId="${blueprint.id}") and get_team_config(blueprintId="${blueprint.id}") to inspect current state for "${blueprint.title}".`,
-      `2. As Orchestrator, call create_task(blueprintId="${blueprint.id}", ...) to populate prioritized tasks (P0..P(N-1)).`,
-      '3. If the blueprint status is DRAFT, ask the user to click "Approve & start blueprint" in the dashboard and reply "go" here.',
-      `4. Once ACTIVE, dispatch authorized Coder workers (claim_next_task(blueprintId="${blueprint.id}", role="CODER"), report_task_progress, submit_for_review) and verify builds/tests.`,
-      `5. Pipeline authorized Reviewer workers in parallel as soon as any task enters IN_REVIEW (claim_next_task(blueprintId="${blueprint.id}", role="REVIEWER"), then relay each reviewer's independent approve_task or request_changes verdict).`,
-      '6. Keep looping across every priority tier (Code -> Review -> Unlock -> Next tier) until all tasks are complete, respecting strict priority gating.'
-    ].join('\n');
+    const brief = buildOrchestratorBrief({
+      blueprint, effectiveTeam, models: this._models, projectName, origin: window.location.origin, harness
+    });
 
     try {
       await navigator.clipboard.writeText(brief);
-      this.showToast(`Copied Orchestrator brief for '${blueprint.title}'`, 'success');
+      this.showToast(`Copied ${harness} brief for '${blueprint.title}'`, 'success');
     } catch {
       this.openModal('brief-fallback', brief);
     }
@@ -936,6 +936,8 @@ class DashboardApp extends HTMLElement {
           flex-direction: column;
           gap: 14px;
         }
+        #message-inbox:not([hidden]) { display:block; }
+        .messages-open #empty-state-root, .messages-open #main-content { display:none !important; }
         .empty-state {
           margin: auto;
           max-width: 440px;
@@ -1281,6 +1283,8 @@ class DashboardApp extends HTMLElement {
           <span>Agent Progress Dashboard</span>
         </div>
         <div class="status-bar">
+          <button type="button" class="header-toggle" id="board-tab" aria-pressed="true">Board</button>
+          <button type="button" class="header-toggle" id="messages-tab" aria-pressed="false">Messages</button>
           <span class="mcp-pill">MCP: ${escapeHtml(window.location.origin)}/mcp</span>
           <span class="sse-pill offline" id="sse-pill"><span class="sse-dot"></span><span id="sse-text">Connecting</span></span>
           <button class="header-toggle on" id="approval-mode-toggle" title="Toggle interactive Allow/Deny approvals in this Web UI"></button>
@@ -1292,6 +1296,7 @@ class DashboardApp extends HTMLElement {
         <project-sidebar id="sidebar"></project-sidebar>
         <main id="main">
           <div id="approval-banner-root"></div>
+          <message-inbox id="message-inbox" hidden></message-inbox>
           <div id="empty-state-root" style="display:none; flex:1; align-items:center; justify-content:center;"></div>
           <div id="main-content" style="display:none; flex-direction:column; gap:14px;">
             <blueprint-header id="blueprint-header"></blueprint-header>
@@ -1309,6 +1314,8 @@ class DashboardApp extends HTMLElement {
       <div id="toast-root"></div>
     `;
 
+    this.shadowRoot.getElementById('board-tab').onclick = () => this.showMessages(false);
+    this.shadowRoot.getElementById('messages-tab').onclick = () => this.showMessages(true);
     this.shadowRoot.getElementById('theme-toggle').addEventListener('click', () => this.toggleTheme());
     this.shadowRoot.getElementById('approval-mode-toggle').addEventListener('click', async () => {
       try {
@@ -1331,6 +1338,28 @@ class DashboardApp extends HTMLElement {
       }
     });
     this.syncHeader();
+  }
+
+  showMessages(open) {
+    const inbox = this.shadowRoot.getElementById('message-inbox');
+    this.shadowRoot.getElementById('main').classList.toggle('messages-open', open);
+    this.shadowRoot.getElementById('board-tab').setAttribute('aria-pressed', String(!open));
+    this.shadowRoot.getElementById('messages-tab').setAttribute('aria-pressed', String(open));
+    const opening = open && inbox.hidden;
+    inbox.hidden = !open;
+    if (opening) {
+      const blueprint = this._snapshot?.blueprint;
+      const task = this._selectedTask;
+      const projectId = blueprint?.projectId || this._selectedProjectId;
+      inbox.setContext(projectId ? {
+        projectId, ...(blueprint ? { blueprintId: blueprint.id } : {}),
+        ...(task && blueprint?.id === task.blueprintId ? { taskId: task.id } : {})
+      } : undefined, task?.title || blueprint?.title || this._selectedProjectSummary()?.project.name || projectId);
+      this._selectedTask = null;
+      this._selectedTaskEvents = [];
+      this.syncDrawer();
+      void inbox.refresh();
+    }
   }
 
   syncHeader() {
@@ -1809,19 +1838,19 @@ class DashboardApp extends HTMLElement {
               <div class="field">
                 <label>Orchestrator model (select 1)</label>
                 <select name="orchestratorModelId" required>
-                  ${enabledModels.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === firstId ? 'selected' : ''}>${escapeHtml(m.displayName)} (${escapeHtml(m.provider)})</option>`).join('')}
+                  ${enabledModels.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === firstId ? 'selected' : ''}>${escapeHtml(modelLabel(m))}</option>`).join('')}
                 </select>
               </div>
               <div class="field">
                 <label>Coder models (select 1 or more)</label>
                 <div class="chips">
-                  ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="coderModelIds" value="${escapeHtml(m.id)}" ${m.id === secondId ? 'checked' : ''}> ${escapeHtml(m.displayName)}</label>`).join('')}
+                  ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="coderModelIds" value="${escapeHtml(m.id)}" ${m.id === secondId ? 'checked' : ''}> ${escapeHtml(modelLabel(m))}</label>`).join('')}
                 </div>
               </div>
               <div class="field">
                 <label>Reviewer models (select 1 or more)</label>
                 <div class="chips">
-                  ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="reviewerModelIds" value="${escapeHtml(m.id)}" ${m.id === thirdId ? 'checked' : ''}> ${escapeHtml(m.displayName)}</label>`).join('')}
+                  ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="reviewerModelIds" value="${escapeHtml(m.id)}" ${m.id === thirdId ? 'checked' : ''}> ${escapeHtml(modelLabel(m))}</label>`).join('')}
                 </div>
               </div>
               <div class="modal-actions">
@@ -1915,19 +1944,19 @@ class DashboardApp extends HTMLElement {
                     <div class="field">
                       <label>Orchestrator override</label>
                       <select name="orchestratorOverride">
-                        ${enabledModels.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === defaultOrch ? 'selected' : ''}>${escapeHtml(m.displayName)} (${escapeHtml(m.provider)})</option>`).join('')}
+                        ${enabledModels.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === defaultOrch ? 'selected' : ''}>${escapeHtml(modelLabel(m))}</option>`).join('')}
                       </select>
                     </div>
                     <div class="field">
                       <label>Coder overrides (select 1 or more)</label>
                       <div class="chips">
-                        ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="coderOverrides" value="${escapeHtml(m.id)}" ${defaultCoders.includes(m.id) ? 'checked' : ''}> ${escapeHtml(m.displayName)}</label>`).join('')}
+                        ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="coderOverrides" value="${escapeHtml(m.id)}" ${defaultCoders.includes(m.id) ? 'checked' : ''}> ${escapeHtml(modelLabel(m))}</label>`).join('')}
                       </div>
                     </div>
                     <div class="field">
                       <label>Reviewer overrides (select 1 or more)</label>
                       <div class="chips">
-                        ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="reviewerOverrides" value="${escapeHtml(m.id)}" ${defaultReviewers.includes(m.id) ? 'checked' : ''}> ${escapeHtml(m.displayName)}</label>`).join('')}
+                        ${enabledModels.map((m) => `<label class="chip"><input type="checkbox" name="reviewerOverrides" value="${escapeHtml(m.id)}" ${defaultReviewers.includes(m.id) ? 'checked' : ''}> ${escapeHtml(modelLabel(m))}</label>`).join('')}
                       </div>
                     </div>
                   </div>

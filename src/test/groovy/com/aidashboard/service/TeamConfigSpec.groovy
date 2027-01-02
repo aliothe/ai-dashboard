@@ -176,19 +176,5 @@ class TeamConfigSpec extends Specification
         !second.enabledModels()*.id().contains( "agy-claude-sonnet" )
         second.enabledModels()*.id().contains( "qwen2.5-coder-32b" )
 
-        when: "harness syncs with replaceCatalog=true to hide default placeholder models"
-        ModelCatalogService.ModelSyncResult replaced = harness.modelCatalogService.syncAvailableModels(
-                "Antigravity",
-                [
-                        new ModelCatalogService.ModelSyncItem( "gemini-4-neon-high", "Gemini 4 Neon (High)", "Antigravity" ),
-                        new ModelCatalogService.ModelSyncItem( "claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)", "Antigravity" )
-                ],
-                false,
-                true )
-
-        then:
-        replaced.insertedCount() == 2
-        replaced.disabledCount() >= 6
-        replaced.enabledModels()*.id().toSet() == [ "gemini-4-neon-high", "claude-sonnet-5-5-medium" ].toSet()
     }
 }

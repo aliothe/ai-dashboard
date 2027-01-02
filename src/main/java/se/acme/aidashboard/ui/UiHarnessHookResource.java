@@ -21,7 +21,6 @@ import jakarta.ws.rs.core.MediaType;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -30,6 +29,7 @@ import java.util.Objects;
  *
  * <p>Thread safety: Stateless and thread-safe.</p>
  */
+@OperatorEndpoint
 @Path( "/ui/api/harness/approvals" )
 @Produces( MediaType.APPLICATION_JSON )
 @Consumes( MediaType.APPLICATION_JSON )
@@ -128,11 +128,9 @@ public final class UiHarnessHookResource
     @Path( "/settings" )
     public HarnessApprovalSettings updateSettings(
             @HeaderParam( CSRF_HEADER ) final String token,
-            @HeaderParam( "Origin" ) final String origin,
-            @HeaderParam( "Sec-Fetch-Site" ) final String fetchSite,
             final SettingsRequest request )
     {
-        assertBrowserAuthorized( token, origin, fetchSite );
+        assertCsrfToken( token );
         Objects.requireNonNull( request, "request must not be null" );
         return approvalService.setInteractiveEnabled( request.interactiveEnabled() );
     }
@@ -141,15 +139,14 @@ public final class UiHarnessHookResource
     @Path( "/rules" )
     @Consumes( MediaType.WILDCARD )
     public HarnessApprovalSettings clearSessionRules(
-            @HeaderParam( CSRF_HEADER ) final String token,
-            @HeaderParam( "Origin" ) final String origin,
-            @HeaderParam( "Sec-Fetch-Site" ) final String fetchSite )
+            @HeaderParam( CSRF_HEADER ) final String token )
     {
-        assertBrowserAuthorized( token, origin, fetchSite );
+        assertCsrfToken( token );
         return approvalService.clearSessionRules();
     }
 
     @POST
+    @HookEndpoint
     @Path( "/start" )
     public PendingToolApproval recordStart( final StartApprovalRequest request )
     {
@@ -164,6 +161,7 @@ public final class UiHarnessHookResource
     }
 
     @POST
+    @HookEndpoint
     @Path( "/wait" )
     public Uni<ApprovalResolution> waitForDecision( final StartApprovalRequest request )
     {
@@ -186,11 +184,9 @@ public final class UiHarnessHookResource
     public ClearResponse decide(
             @PathParam( "toolCallId" ) final String toolCallId,
             @HeaderParam( CSRF_HEADER ) final String token,
-            @HeaderParam( "Origin" ) final String origin,
-            @HeaderParam( "Sec-Fetch-Site" ) final String fetchSite,
             final DecisionRequest request )
     {
-        assertBrowserAuthorized( token, origin, fetchSite );
+        assertCsrfToken( token );
         Objects.requireNonNull( request, "request must not be null" );
         final HarnessApprovalDecision decision = HarnessApprovalDecision.parse( request.decision() );
         final boolean resolved = approvalService.resolveDecision(
@@ -202,6 +198,7 @@ public final class UiHarnessHookResource
     }
 
     @POST
+    @HookEndpoint
     @Path( "/end" )
     public ClearResponse recordEnd( final EndApprovalRequest request )
     {
@@ -226,38 +223,17 @@ public final class UiHarnessHookResource
     @Consumes( MediaType.WILDCARD )
     public ClearResponse dismiss(
             @PathParam( "toolCallId" ) final String toolCallId,
-            @HeaderParam( CSRF_HEADER ) final String token,
-            @HeaderParam( "Origin" ) final String origin,
-            @HeaderParam( "Sec-Fetch-Site" ) final String fetchSite )
+            @HeaderParam( CSRF_HEADER ) final String token )
     {
-        assertBrowserAuthorized( token, origin, fetchSite );
+        assertCsrfToken( token );
         return new ClearResponse( approvalService.recordToolEnd( toolCallId ) ? 1 : 0 );
     }
 
-    private void assertBrowserAuthorized( final String token, final String origin, final String fetchSite )
+    private void assertCsrfToken( final String token )
     {
         if( !approvalService.verifyCsrfToken( token ) )
         {
             throw new ForbiddenException( "Invalid or missing X-Dashboard-Token header." );
-        }
-        if( fetchSite != null && !fetchSite.isBlank() )
-        {
-            final String normalized = fetchSite.trim().toLowerCase( Locale.ROOT );
-            if( !"same-origin".equals( normalized ) && !"none".equals( normalized ) )
-            {
-                throw new ForbiddenException( "Cross-site approval requests are forbidden." );
-            }
-        }
-        if( origin != null && !origin.isBlank() )
-        {
-            final String normalized = origin.trim().toLowerCase( Locale.ROOT );
-            if( !normalized.startsWith( "http://127.0.0.1:" )
-                    && !normalized.startsWith( "http://localhost:" )
-                    && !"http://127.0.0.1".equals( normalized )
-                    && !"http://localhost".equals( normalized ) )
-            {
-                throw new ForbiddenException( "Untrusted Origin header: " + origin );
-            }
         }
     }
 }

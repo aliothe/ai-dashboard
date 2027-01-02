@@ -30,6 +30,7 @@ import java.util.Optional;
 @Singleton
 public final class ProjectMcpTools
 {
+    private final McpAccess access;
     private final ModelCatalogService modelCatalogService;
     private final ProjectService projectService;
     private final BlueprintService blueprintService;
@@ -39,6 +40,7 @@ public final class ProjectMcpTools
     /**
      * Creates a new {@link ProjectMcpTools}.
      *
+     * @param access MCP authorization boundary
      * @param modelCatalogService model catalog service; must not be {@code null}
      * @param projectService project service; must not be {@code null}
      * @param blueprintService blueprint service; must not be {@code null}
@@ -46,13 +48,15 @@ public final class ProjectMcpTools
      * @param telemetryService model telemetry service; must not be {@code null}
      */
     @Inject
-    public ProjectMcpTools(
+    ProjectMcpTools(
+            final McpAccess access,
             final ModelCatalogService modelCatalogService,
             final ProjectService projectService,
             final BlueprintService blueprintService,
             final TeamConfigService teamConfigService,
             final ModelTelemetryService telemetryService )
     {
+        this.access = Objects.requireNonNull( access, "access must not be null" );
         this.modelCatalogService = Objects.requireNonNull( modelCatalogService, "modelCatalogService must not be null" );
         this.projectService = Objects.requireNonNull( projectService, "projectService must not be null" );
         this.blueprintService = Objects.requireNonNull( blueprintService, "blueprintService must not be null" );
@@ -76,24 +80,29 @@ public final class ProjectMcpTools
      * model catalog so you can immediately pick them as Orchestrator, Coders, and Reviewers in the dashboard UI.
      *
      * @param harnessName name of the connecting harness (for example, {@code "Antigravity"})
-     * @param models list of models available in that harness
-     * @param disableMissingFromHarness optional flag to disable older models from this harness not in {@code models}
-     * @param replaceCatalog optional flag to disable all other enabled models (including placeholder seeds) not in
-     *        {@code models}
+     * @param sourceId optional stable synchronization source within the harness
+     * @param models list of models available in that source
+     * @param disableMissingFromHarness optional flag to disable missing models from the syncing source
+     * @param replaceCatalog legacy alias for disabling missing models from the syncing source
      * @return {@link ModelCatalogService.ModelSyncResult}
      */
-    @Tool( name = "sync_available_models", description = "Publish the models available in your harness (e.g. from 'agy models' in Antigravity) to the dashboard catalog so the user can choose them as Orchestrator, Coders, and Reviewers. Set replaceCatalog=true to hide unused placeholder models." )
+    @Tool( name = "sync_available_models", description = "Publish successfully discovered models from one harness and source. Existing team assignments use the returned dashboard model IDs. Missing models are disabled only within this source and only when requested." )
     public ModelCatalogService.ModelSyncResult syncAvailableModels(
-            @ToolArg( description = "Name of the harness syncing models (for example 'Antigravity')." ) final String harnessName,
-            @ToolArg( description = "Non-empty list of available models ({id, displayName, provider})." ) final List<ModelCatalogService.ModelSyncItem> models,
-            @ToolArg( description = "Optional flag: set true to disable previously synced models from this harness absent from 'models' (defaults to false)." ) final Optional<Boolean> disableMissingFromHarness,
-            @ToolArg( description = "Optional flag: set true to disable all other enabled catalog models (including placeholder seeds) absent from 'models' (defaults to false)." ) final Optional<Boolean> replaceCatalog )
+            @ToolArg( description = "Name of the harness (for example 'Antigravity' or 'Codex')." ) final String harnessName,
+            @ToolArg( description = "Optional stable source ID within the harness. Defaults to the normalized harness name." ) final Optional<String> sourceId,
+            @ToolArg( description = "Non-empty list of available models ({id, displayName, provider}). Use each model's native ID." ) final List<ModelCatalogService.ModelSyncItem> models,
+            @ToolArg( description = "Set true only after successful full discovery to disable missing models from this same source." ) final Optional<Boolean> disableMissingFromHarness,
+            @ToolArg( description = "Legacy alias for disableMissingFromHarness. Never disables models from another source." ) final Optional<Boolean> replaceCatalog )
     {
-        return McpToolExecutor.run( () -> modelCatalogService.syncAvailableModels(
-                harnessName,
-                models,
-                disableMissingFromHarness.orElse( false ),
-                replaceCatalog.orElse( false ) ) );
+        return McpToolExecutor.run( () ->
+        {
+            access.requireProjectWrite();
+            return modelCatalogService.syncAvailableModels(
+                    harnessName,
+                    sourceId.orElse( null ),
+                    models,
+                    disableMissingFromHarness.orElse( false ) || replaceCatalog.orElse( false ) );
+        } );
     }
 
     /**
@@ -119,10 +128,10 @@ public final class ProjectMcpTools
      * @param initialBlueprintTitle optional title for the default blueprint
      * @param initialBlueprintSummary optional Markdown summary for the default blueprint
      * @param priorityLevels optional number of priority tiers (1..10, default 3)
-     * @param startImmediately optional flag to start the default blueprint immediately as {@code ACTIVE}
+     * @param startImmediately compatibility flag that must be false or absent
      * @return created project, default blueprint, and team configuration
      */
-    @Tool( name = "create_project", description = "Create a project with its Orchestrator/Coder/Reviewer model team and default blueprint (starts in DRAFT unless startImmediately=true)." )
+    @Tool( name = "create_project", description = "Create a project with its Orchestrator/Coder/Reviewer model team and default blueprint (starts in DRAFT)." )
     public ProjectService.CreatedProject createProject(
             @ToolArg( description = "Project display name." ) final String name,
             @ToolArg( description = "Optional project description." ) final Optional<String> description,
@@ -132,18 +141,21 @@ public final class ProjectMcpTools
             @ToolArg( description = "Optional title for the automatically created default blueprint." ) final Optional<String> initialBlueprintTitle,
             @ToolArg( description = "Optional Markdown overview summary for the default blueprint." ) final Optional<String> initialBlueprintSummary,
             @ToolArg( description = "Optional number of priority tiers (1 to 10; defaults to 3: P0, P1, P2)." ) final Optional<Integer> priorityLevels,
-            @ToolArg( description = "Optional flag: set true to start the default blueprint immediately as ACTIVE; defaults to false (DRAFT awaiting human approval)." ) final Optional<Boolean> startImmediately )
+            @ToolArg( description = "Omit or set to false. Only the operator can activate a draft." ) final Optional<Boolean> startImmediately )
     {
-        return McpToolExecutor.run( () -> projectService.createProject(
-                name,
-                description.orElse( "" ),
-                orchestratorModelId,
-                coderModelIds,
-                reviewerModelIds,
-                initialBlueprintTitle.orElse( null ),
-                initialBlueprintSummary.orElse( null ),
-                priorityLevels.orElse( null ),
-                startImmediately.orElse( false ) ) );
+        return McpToolExecutor.createDraft( startImmediately, () ->
+        {
+            access.requireProjectWrite();
+            return projectService.createProject(
+                    name,
+                    description.orElse( "" ),
+                    orchestratorModelId,
+                    coderModelIds,
+                    reviewerModelIds,
+                    initialBlueprintTitle.orElse( null ),
+                    initialBlueprintSummary.orElse( null ),
+                    priorityLevels.orElse( null ) );
+        } );
     }
 
     /**

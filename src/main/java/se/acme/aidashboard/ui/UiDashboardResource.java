@@ -46,6 +46,7 @@ import java.util.Objects;
  *
  * <p>Thread safety: Stateless and thread-safe.</p>
  */
+@OperatorEndpoint
 @Path( "/ui/api" )
 @Produces( MediaType.APPLICATION_JSON )
 @Consumes( MediaType.APPLICATION_JSON )
@@ -370,10 +371,10 @@ public final class UiDashboardResource
         return switch( action )
         {
             case "BLOCK_MANUAL" -> taskWorkflowService.blockTask(
-                    parsedTaskId, HUMAN_ACTOR, null, null, BlockedReason.MANUAL,
+                    parsedTaskId, HUMAN_ACTOR, null, null, null, BlockedReason.MANUAL,
                     note.isEmpty() ? "Blocked manually from dashboard" : note );
             case "AWAITING_USER_INPUT" -> taskWorkflowService.blockTask(
-                    parsedTaskId, HUMAN_ACTOR, null, null, BlockedReason.AWAITING_USER_INPUT,
+                    parsedTaskId, HUMAN_ACTOR, null, null, null, BlockedReason.AWAITING_USER_INPUT,
                     note.isEmpty() ? "Waiting on user input" : note );
             case "UNBLOCK_MANUAL" -> taskWorkflowService.unblockTaskManually( parsedTaskId, HUMAN_ACTOR, note );
             case "CANCEL" -> taskWorkflowService.cancelTask(

@@ -10,16 +10,23 @@ to http://127.0.0.1:8080/ui/api/harness/approvals:
   When no browser is open or Web approvals are toggled OFF, the dashboard returns
   {"decision": "ask"} immediately (<5ms) so Antigravity prompts in the terminal.
 - Set AI_DASHBOARD_INTERACTIVE=0 for passive banner-only mode.
-- Always fails open to {"decision": "ask"} on PreToolUse (and {} on PostToolUse
-  or Stop) if the dashboard is offline or unreachable.
+- Optionally reads a hook bearer from AI_DASHBOARD_HOOK_SECRET_FILE or
+  DASHBOARD_HOOK_SECRET when hook authentication is enabled on the server.
+  Leave both unset for single-user local mode.
+- If the dashboard is unavailable, defer regular PreToolUse approvals to the
+  terminal. PostToolUse and Stop return {}.
 """
 
 import json
 import os
+from pathlib import Path
+import re
 import sys
+from urllib.parse import urlsplit
 import urllib.request
 
 BASE_URL = os.environ.get("AI_DASHBOARD_URL", "http://127.0.0.1:8080").rstrip("/")
+LOOPBACK_AUTHORITY = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?", re.IGNORECASE | re.ASCII)
 INTERACTIVE = os.environ.get("AI_DASHBOARD_INTERACTIVE", "1").strip().lower() not in ("0", "false", "no")
 try:
     WAIT_SECONDS = max(5, min(300, int(os.environ.get("AI_DASHBOARD_WAIT_SECONDS", "120"))))
@@ -56,15 +63,49 @@ def extract_target(tool_name: str, args: dict) -> str:
     return tool_name
 
 
+class RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def hook_secret() -> str | None:
+    secret_file = os.environ.get("AI_DASHBOARD_HOOK_SECRET_FILE")
+    if secret_file is not None:
+        secret = Path(secret_file).read_text(encoding="utf-8").strip()
+    elif "DASHBOARD_HOOK_SECRET" in os.environ:
+        secret = os.environ["DASHBOARD_HOOK_SECRET"].strip()
+    else:
+        return None
+    if not secret or any(not 33 <= ord(char) <= 126 for char in secret):
+        raise ValueError("Invalid dashboard hook secret")
+    return secret
+
+
 def post_json(path: str, payload: dict, timeout_seconds: float) -> dict:
+    url = urlsplit(BASE_URL)
+    if (
+        url.scheme not in ("http", "https")
+        or not LOOPBACK_AUTHORITY.fullmatch(url.netloc)
+        or BASE_URL != f"{url.scheme}://{url.netloc}"
+        or url.port == 0
+    ):
+        raise ValueError("Dashboard URL must use a loopback origin")
     data = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    secret = hook_secret()
+    if secret is not None:
+        headers["Authorization"] = f"Bearer {secret}"
     req = urllib.request.Request(
         f"{BASE_URL}{path}",
         data=data,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirects())
+    with opener.open(req, timeout=timeout_seconds) as resp:
         body = resp.read().decode("utf-8").strip()
         return json.loads(body) if body else {}
 
@@ -124,7 +165,7 @@ def main() -> None:
         elif hook_name == "Stop" and conversation_id:
             post_json("/ui/api/harness/approvals/end", {"conversationId": conversation_id}, timeout_seconds=1.5)
     except Exception:
-        # Fail open cleanly so hooks never break Antigravity execution.
+        # Let the harness handle the event when dashboard reporting fails.
         pass
 
     if hook_name == "PreToolUse":

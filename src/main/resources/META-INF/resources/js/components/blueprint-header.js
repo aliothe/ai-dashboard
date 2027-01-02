@@ -1,3 +1,4 @@
+import { BRIEF_HARNESSES } from '../orchestrator-brief.js';
 import { escapeHtml, renderSimpleMarkdown } from '../utils.js';
 
 /**
@@ -490,7 +491,7 @@ class BlueprintHeader extends HTMLElement {
         <div class="actions">
           ${lifecycleButtons}
           ${blueprint.status !== 'ARCHIVED' ? `<button type="button" class="action-btn primary" id="add-task-btn">+ Add task</button>` : ''}
-          <button type="button" class="action-btn" id="copy-brief-btn">Copy Orchestrator brief</button>
+          ${BRIEF_HARNESSES.map((harness) => `<button type="button" class="action-btn" data-brief-harness="${harness}">Copy ${harness} brief</button>`).join('')}
           <button type="button" class="action-btn" id="edit-blueprint-btn">Settings (${blueprint.priorityLevels} tiers)</button>
           ${!blueprint.defaultBlueprint && blueprint.status !== 'ARCHIVED' ? `<button type="button" class="action-btn" id="set-default-blueprint-btn">Set as default</button>` : ''}
           ${blueprint.status !== 'ARCHIVED' ? `<button type="button" class="action-btn" id="archive-blueprint-btn">Archive</button>` : ''}
@@ -527,9 +528,15 @@ class BlueprintHeader extends HTMLElement {
     this.shadowRoot.getElementById('set-default-blueprint-btn')?.addEventListener('click', () => {
       this.dispatchEvent(new CustomEvent('set-default-blueprint', { detail: { blueprintId: blueprint.id }, bubbles: true, composed: true }));
     });
-    this.shadowRoot.getElementById('copy-brief-btn')?.addEventListener('click', () => {
-      this.dispatchEvent(new CustomEvent('copy-orchestrator-brief', { bubbles: true, composed: true }));
-    });
+    for (const button of this.shadowRoot.querySelectorAll('[data-brief-harness]')) {
+      button.addEventListener('click', () => {
+        this.dispatchEvent(new CustomEvent('copy-orchestrator-brief', {
+          detail: { blueprintId: blueprint.id, harness: button.dataset.briefHarness },
+          bubbles: true,
+          composed: true
+        }));
+      });
+    }
     this.shadowRoot.getElementById('add-blueprint-tab')?.addEventListener('click', () => {
       this.dispatchEvent(new CustomEvent('open-new-blueprint', { bubbles: true, composed: true }));
     });

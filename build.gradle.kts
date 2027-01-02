@@ -25,7 +25,9 @@ dependencies {
     implementation("io.quarkus:quarkus-arc")
     implementation("org.xerial:sqlite-jdbc:3.54.1.0")
 
-    // Provides OSGi bundle annotations referenced by microprofile-config-api so -Xlint:all -Werror stays clean
+    // Resolve annotations referenced by Vert.x HTTP and MicroProfile Config during strict compilation.
+    compileOnly("io.vertx:vertx-codegen") { isTransitive = false }
+    testCompileOnly("org.osgi:org.osgi.annotation.bundle:2.0.0")
     compileOnly("org.osgi:org.osgi.annotation.bundle:2.0.0")
 
     testImplementation("io.quarkus:quarkus-junit")

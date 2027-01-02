@@ -1,7 +1,10 @@
 package se.acme.aidashboard.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import java.time.Instant;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * Represents an immutable snapshot of a prioritized task within a blueprint.
@@ -26,6 +29,7 @@ import java.util.Objects;
  * @param createdAt creation timestamp in UTC
  * @param updatedAt last update timestamp in UTC
  * @param completedAt completion timestamp in UTC when terminal, or {@code null}
+ * @param claimId active worker claim identifier, or {@code null}
  */
 public record Task(
         TaskId id,
@@ -45,7 +49,8 @@ public record Task(
         int version,
         Instant createdAt,
         Instant updatedAt,
-        Instant completedAt )
+        Instant completedAt,
+        @JsonIgnore UUID claimId )
 {
     public Task
     {
@@ -72,6 +77,34 @@ public record Task(
         Objects.requireNonNull( createdAt, "createdAt must not be null" );
         Objects.requireNonNull( updatedAt, "updatedAt must not be null" );
         title = title.trim();
+    }
+
+    /**
+     * Creates a task without an active worker claim.
+     */
+    public Task(
+            final TaskId id,
+            final BlueprintId blueprintId,
+            final String title,
+            final String description,
+            final Priority priority,
+            final TaskStatus status,
+            final BlockedReason blockedReason,
+            final int progressPercent,
+            final String coderAgent,
+            final String coderModelId,
+            final String reviewerAgent,
+            final String reviewerModelId,
+            final String latestNote,
+            final TaskEvidence evidence,
+            final int version,
+            final Instant createdAt,
+            final Instant updatedAt,
+            final Instant completedAt )
+    {
+        this( id, blueprintId, title, description, priority, status, blockedReason, progressPercent, coderAgent,
+                coderModelId, reviewerAgent, reviewerModelId, latestNote, evidence, version, createdAt, updatedAt,
+                completedAt, null );
     }
 
     /**

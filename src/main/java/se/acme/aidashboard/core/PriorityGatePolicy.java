@@ -140,6 +140,22 @@ public final class PriorityGatePolicy
      */
     public static Optional<Task> findNextClaimableTask( final AgentRole role, final List<Task> blueprintTasks )
     {
+        return findNextClaimableTask( role, null, blueprintTasks );
+    }
+
+    /**
+     * Finds the oldest claimable task in the highest active priority tier for {@code role}, preferring an unassigned
+     * {@link TaskStatus#IN_REVIEW} task coded by a different worker when {@code role == AgentRole.REVIEWER} and
+     * {@code agentId} is supplied.
+     *
+     * @param role claiming role ({@link AgentRole#CODER} or {@link AgentRole#REVIEWER})
+     * @param agentId optional claiming agent identifier used to avoid head-of-line self-review blocking
+     * @param blueprintTasks all tasks on the blueprint; must not be {@code null}
+     * @return next claimable task, or {@link Optional#empty()} if none is claimable
+     */
+    public static Optional<Task> findNextClaimableTask(
+            final AgentRole role, final String agentId, final List<Task> blueprintTasks )
+    {
         Objects.requireNonNull( role, "role must not be null" );
         Objects.requireNonNull( blueprintTasks, "blueprintTasks must not be null" );
         if( role == AgentRole.ORCHESTRATOR )
@@ -152,10 +168,22 @@ public final class PriorityGatePolicy
             return Optional.empty();
         }
         final Priority active = activeTier.get();
-        return blueprintTasks.stream()
+        final List<Task> eligible = blueprintTasks.stream()
                 .filter( task -> task.priority().equals( active ) )
                 .filter( task -> isClaimableBy( role, task ) )
-                .min( OLDEST_FIRST );
+                .toList();
+        if( role == AgentRole.REVIEWER && agentId != null && !agentId.isBlank() )
+        {
+            final String reviewer = agentId.trim();
+            final Optional<Task> independent = eligible.stream()
+                    .filter( task -> !reviewer.equals( task.coderAgent() ) )
+                    .min( OLDEST_FIRST );
+            if( independent.isPresent() )
+            {
+                return independent;
+            }
+        }
+        return eligible.stream().min( OLDEST_FIRST );
     }
 
     /**

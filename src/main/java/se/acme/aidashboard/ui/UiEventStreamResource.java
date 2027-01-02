@@ -19,6 +19,7 @@ import java.util.Objects;
  *
  * <p>Thread safety: Stateless and thread-safe.</p>
  */
+@OperatorEndpoint
 @Path( "/ui/api/events" )
 public final class UiEventStreamResource
 {

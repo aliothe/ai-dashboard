@@ -11,8 +11,14 @@ import jakarta.inject.Singleton;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Manages the local catalog of selectable AI models.
@@ -118,7 +124,8 @@ public final class ModelCatalogService
                     displayName != null ? displayName : existing.displayName(),
                     provider != null ? provider : existing.provider(),
                     enabled != null ? enabled : existing.enabled(),
-                    existing.createdAt() );
+                    existing.createdAt(),
+                    existing.harnessName(), existing.sourceId(), existing.nativeId() );
             modelCatalogStore.update( next );
             return next;
         } );
@@ -170,116 +177,157 @@ public final class ModelCatalogService
      * Upserts the list of models currently available in an external harness (for example, Antigravity) into the local
      * model catalog and broadcasts a live SSE update so browser selectors refresh immediately.
      *
-     * @param harnessName non-blank harness or source name (for example, {@code "Antigravity"})
+     * @param harnessName non-blank harness name
      * @param models non-empty list of available models reported by the harness
-     * @param disableMissingFromHarness when {@code true}, disables catalog models whose provider matches
-     *        {@code harnessName} that are absent from {@code models}
-     * @return {@link ModelSyncResult} summarizing the upsert counts and active catalog
+     * @param disableMissingFromHarness whether to disable missing models from the default source
+     * @return the changes and current catalog
      */
     public ModelSyncResult syncAvailableModels(
             final String harnessName,
             final List<ModelSyncItem> models,
             final boolean disableMissingFromHarness )
     {
-        return syncAvailableModels( harnessName, models, disableMissingFromHarness, false );
+        return syncAvailableModels( harnessName, null, models, disableMissingFromHarness );
     }
 
     /**
-     * Upserts the list of models currently available in an external harness (for example, Antigravity) into the local
-     * model catalog and broadcasts a live SSE update so browser selectors refresh immediately.
+     * Updates models from one successful discovery snapshot.
      *
-     * @param harnessName non-blank harness or source name (for example, {@code "Antigravity"})
-     * @param models non-empty list of available models reported by the harness
-     * @param disableMissingFromHarness when {@code true}, disables catalog models whose provider matches
-     *        {@code harnessName} that are absent from {@code models}
-     * @param replaceCatalog when {@code true}, disables all other enabled catalog models (including default
-     *        placeholders) not present in {@code models}
-     * @return {@link ModelSyncResult} summarizing the upsert counts and active catalog
+     * @param harnessName non-blank harness name
+     * @param sourceId stable source identifier within the harness, or {@code null} to use the harness name
+     * @param models non-empty list of models reported by the source
+     * @param disableMissingFromSource whether to disable missing models from this source
+     * @return the changes and current catalog
      */
     public ModelSyncResult syncAvailableModels(
             final String harnessName,
+            final String sourceId,
             final List<ModelSyncItem> models,
-            final boolean disableMissingFromHarness,
-            final boolean replaceCatalog )
+            final boolean disableMissingFromSource )
     {
-        if( harnessName == null || harnessName.isBlank() )
+        if( harnessName == null || harnessName.isBlank() || sourceId != null && sourceId.isBlank() )
         {
-            throw new DomainValidationException( "harnessName must not be blank" );
+            throw new DomainValidationException( "Harness name and supplied source ID must not be blank" );
         }
-        if( models == null || models.isEmpty() )
-        {
-            throw new DomainValidationException( "models list must not be empty" );
-        }
-        final String cleanHarness = harnessName.trim();
+        final String cleanHarness = harnessName.strip();
+        final String harnessKey = cleanHarness.toLowerCase( Locale.ROOT );
+        final String sourceKey = sourceId == null ? harnessKey : sourceId.strip();
+        final Map<String, ModelSyncItem> snapshot = validateSnapshot( models );
         final Instant now = clock.instant();
-
         final ModelSyncResult result = transactionBoundary.inTransaction( () ->
-        {
-            int inserted = 0;
-            int updated = 0;
-            int disabled = 0;
-            final java.util.Set<String> syncedIds = new java.util.HashSet<>();
-
-            for( final ModelSyncItem item : models )
-            {
-                if( item == null || item.id() == null || item.id().isBlank() )
-                {
-                    throw new DomainValidationException( "Every synced model must include a non-blank id" );
-                }
-                final String modelId = item.id().trim();
-                final String displayName = ( item.displayName() == null || item.displayName().isBlank() )
-                        ? modelId
-                        : item.displayName().trim();
-                final String provider = ( item.provider() == null || item.provider().isBlank() )
-                        ? cleanHarness
-                        : item.provider().trim();
-                syncedIds.add( modelId );
-
-                final java.util.Optional<ModelDefinition> existing = modelCatalogStore.findById( modelId );
-                if( existing.isEmpty() )
-                {
-                    modelCatalogStore.insert( new ModelDefinition( modelId, displayName, provider, true, now ) );
-                    inserted++;
-                }
-                else
-                {
-                    final ModelDefinition prev = existing.get();
-                    if( !prev.enabled() || !prev.displayName().equals( displayName ) || !prev.provider().equals( provider ) )
-                    {
-                        modelCatalogStore.update( new ModelDefinition( modelId, displayName, provider, true, prev.createdAt() ) );
-                        updated++;
-                    }
-                }
-            }
-
-            if( replaceCatalog || disableMissingFromHarness )
-            {
-                for( final ModelDefinition existing : modelCatalogStore.findAll( true ) )
-                {
-                    final boolean matchesScope = replaceCatalog
-                            || existing.provider().equalsIgnoreCase( cleanHarness );
-                    if( existing.enabled() && matchesScope && !syncedIds.contains( existing.id() ) )
-                    {
-                        modelCatalogStore.update( new ModelDefinition(
-                                existing.id(), existing.displayName(), existing.provider(), false, existing.createdAt() ) );
-                        disabled++;
-                    }
-                }
-            }
-
-            final List<ModelDefinition> enabledModels = modelCatalogStore.findAll( false );
-            return new ModelSyncResult( cleanHarness, inserted, updated, disabled, enabledModels );
-        } );
+                applySnapshot( harnessKey, sourceKey, cleanHarness, snapshot, disableMissingFromSource, now ) );
 
         eventPublisher.publish( DashboardEvent.of(
                 "model.updated",
                 null,
                 null,
                 null,
-                "Synced " + models.size() + " models from " + cleanHarness
+                "Synced " + snapshot.size() + " models from " + cleanHarness + " (" + sourceKey + ")"
                         + " (+" + result.insertedCount() + " new, " + result.updatedCount() + " updated"
                         + ( result.disabledCount() > 0 ? ", " + result.disabledCount() + " disabled" : "" ) + ")",
                 now ) );
         return result;
+    }
+    private static Map<String, ModelSyncItem> validateSnapshot( final List<ModelSyncItem> models )
+    {
+        if( models == null || models.isEmpty() )
+        {
+            throw new DomainValidationException( "models list must not be empty" );
+        }
+        final Map<String, ModelSyncItem> snapshot = new LinkedHashMap<>();
+        for( final ModelSyncItem item : models )
+        {
+            if( item == null || item.id() == null || item.id().isBlank() )
+            {
+                throw new DomainValidationException( "Every synced model must include a non-blank id" );
+            }
+            if( snapshot.putIfAbsent( item.id().strip(), item ) != null )
+            {
+                throw new DomainValidationException( "Duplicate native model identifier: " + item.id().strip() );
+            }
+        }
+        return snapshot;
+    }
+
+    private ModelSyncResult applySnapshot(
+            final String harnessKey,
+            final String sourceKey,
+            final String cleanHarness,
+            final Map<String, ModelSyncItem> snapshot,
+            final boolean disableMissing,
+            final Instant now )
+    {
+        final Set<String> occupiedIds = new HashSet<>();
+        final Map<String, ModelDefinition> scopedModels = new HashMap<>();
+        for( final ModelDefinition model : modelCatalogStore.findAll( true ) )
+        {
+            occupiedIds.add( model.id() );
+            if( harnessKey.equals( model.harnessName() ) && sourceKey.equals( model.sourceId() ) )
+            {
+                scopedModels.put( model.nativeId(), model );
+            }
+        }
+
+        int inserted = 0;
+        int updated = 0;
+        int disabled = 0;
+        for( final Map.Entry<String, ModelSyncItem> entry : snapshot.entrySet() )
+        {
+            final String nativeId = entry.getKey();
+            final ModelSyncItem item = entry.getValue();
+            final ModelDefinition existing = scopedModels.get( nativeId );
+            final String displayName = item.displayName() == null || item.displayName().isBlank()
+                    ? nativeId : item.displayName().strip();
+            final String provider = item.provider() == null || item.provider().isBlank()
+                    ? cleanHarness : item.provider().strip();
+            if( existing == null )
+            {
+                final String id = allocateId( occupiedIds, harnessKey, sourceKey, nativeId );
+                modelCatalogStore.insert( new ModelDefinition(
+                        id, displayName, provider, true, now, harnessKey, sourceKey, nativeId ) );
+                inserted++;
+            }
+            else
+            {
+                final ModelDefinition current = new ModelDefinition(
+                        existing.id(), displayName, provider, true, existing.createdAt(),
+                        harnessKey, sourceKey, nativeId );
+                if( !current.equals( existing ) )
+                {
+                    modelCatalogStore.update( current );
+                    updated++;
+                }
+            }
+        }
+        if( disableMissing )
+        {
+            for( final ModelDefinition existing : scopedModels.values() )
+            {
+                if( existing.enabled() && !snapshot.containsKey( existing.nativeId() ) )
+                {
+                    modelCatalogStore.update( new ModelDefinition(
+                            existing.id(), existing.displayName(), existing.provider(), false,
+                            existing.createdAt(), harnessKey, sourceKey, existing.nativeId() ) );
+                    disabled++;
+                }
+            }
+        }
+        return new ModelSyncResult( cleanHarness, inserted, updated, disabled, modelCatalogStore.findAll( false ) );
+    }
+
+    private static String allocateId(
+            final Set<String> occupiedIds, final String harnessName, final String sourceId, final String nativeId )
+    {
+        if( occupiedIds.add( nativeId ) )
+        {
+            return nativeId;
+        }
+        final String base = harnessName + ":" + sourceId + ":" + nativeId;
+        String candidate = base;
+        for( int suffix = 2; !occupiedIds.add( candidate ); suffix++ )
+        {
+            candidate = base + ":" + suffix;
+        }
+        return candidate;
     }
 }

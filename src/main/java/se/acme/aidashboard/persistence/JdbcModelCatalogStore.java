@@ -40,8 +40,8 @@ public final class JdbcModelCatalogStore implements ModelCatalogStore
     public List<ModelDefinition> findAll( final boolean includeDisabled )
     {
         final String sql = includeDisabled
-                ? "SELECT id, display_name, provider, enabled, created_at FROM model_catalog ORDER BY provider, display_name"
-                : "SELECT id, display_name, provider, enabled, created_at FROM model_catalog WHERE enabled = 1 ORDER BY provider, display_name";
+                ? "SELECT id, display_name, provider, enabled, created_at, harness_name, source_id, native_id FROM model_catalog ORDER BY provider, display_name"
+                : "SELECT id, display_name, provider, enabled, created_at, harness_name, source_id, native_id FROM model_catalog WHERE enabled = 1 ORDER BY provider, display_name";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql );
              ResultSet rs = stmt.executeQuery() )
@@ -63,7 +63,7 @@ public final class JdbcModelCatalogStore implements ModelCatalogStore
     public Optional<ModelDefinition> findById( final String modelId )
     {
         Objects.requireNonNull( modelId, "modelId must not be null" );
-        final String sql = "SELECT id, display_name, provider, enabled, created_at FROM model_catalog WHERE id = ?";
+        final String sql = "SELECT id, display_name, provider, enabled, created_at, harness_name, source_id, native_id FROM model_catalog WHERE id = ?";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
@@ -87,7 +87,7 @@ public final class JdbcModelCatalogStore implements ModelCatalogStore
     public void insert( final ModelDefinition model )
     {
         Objects.requireNonNull( model, "model must not be null" );
-        final String sql = "INSERT INTO model_catalog (id, display_name, provider, enabled, created_at) VALUES (?, ?, ?, ?, ?)";
+        final String sql = "INSERT INTO model_catalog (id, display_name, provider, enabled, created_at, harness_name, source_id, native_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
@@ -96,6 +96,9 @@ public final class JdbcModelCatalogStore implements ModelCatalogStore
             stmt.setString( 3, model.provider() );
             stmt.setInt( 4, model.enabled() ? 1 : 0 );
             stmt.setString( 5, model.createdAt().toString() );
+            stmt.setString( 6, model.harnessName() );
+            stmt.setString( 7, model.sourceId() );
+            stmt.setString( 8, model.nativeId() );
             stmt.executeUpdate();
         }
         catch( final SQLException e )
@@ -131,6 +134,9 @@ public final class JdbcModelCatalogStore implements ModelCatalogStore
                 rs.getString( "display_name" ),
                 rs.getString( "provider" ),
                 rs.getInt( "enabled" ) == 1,
-                Instant.parse( rs.getString( "created_at" ) ) );
+                Instant.parse( rs.getString( "created_at" ) ),
+                rs.getString( "harness_name" ),
+                rs.getString( "source_id" ),
+                rs.getString( "native_id" ) );
     }
 }

@@ -1,3 +1,4 @@
+import { modelLabel } from '../orchestrator-brief.js';
 import { escapeHtml } from '../utils.js';
 
 /**
@@ -19,8 +20,11 @@ class TeamConfigPanel extends HTMLElement {
   }
 
   set data({ models, team, teamDetails, blueprintId, blueprintTitle, projectName, expanded }) {
-    const nextModels = (models || []).filter((m) => m.enabled);
     const nextTeam = teamDetails?.effectiveTeam || team || null;
+    const assignedIds = nextTeam ? [
+      nextTeam.orchestratorModelId, ...nextTeam.coderModelIds, ...nextTeam.reviewerModelIds
+    ] : [];
+    const nextModels = (models || []).filter((model) => model.enabled || assignedIds.includes(model.id));
     const nextBlueprintId = blueprintId || null;
     const nextTitle = blueprintTitle || '';
     const nextProjectName = projectName || '';
@@ -32,7 +36,7 @@ class TeamConfigPanel extends HTMLElement {
       projectName: nextProjectName,
       team: nextTeam,
       teamDetails: teamDetails || null,
-      modelIds: nextModels.map((m) => m.id)
+      modelOptions: nextModels.map((model) => [model.id, model.enabled, modelLabel(model)])
     });
 
     this._models = nextModels;
@@ -106,8 +110,8 @@ class TeamConfigPanel extends HTMLElement {
     `;
 
     const orchestratorOptions = this._models.map((m) => `
-      <option value="${escapeHtml(m.id)}" ${m.id === t.orchestratorModelId ? 'selected' : ''}>
-        ${escapeHtml(m.displayName)} (${escapeHtml(m.provider)})
+      <option value="${escapeHtml(m.id)}" ${m.id === t.orchestratorModelId ? 'selected' : ''} ${!m.enabled && m.id !== t.orchestratorModelId ? 'disabled' : ''}>
+        ${escapeHtml(modelLabel(m))}${m.enabled ? '' : ' (disabled)'}
       </option>
     `).join('');
 
@@ -115,9 +119,8 @@ class TeamConfigPanel extends HTMLElement {
       const checked = selectedList.includes(m.id) ? 'checked' : '';
       return `
         <label class="chip">
-          <input type="checkbox" name="${roleName}" value="${escapeHtml(m.id)}" ${checked}>
-          <span>${escapeHtml(m.displayName)}</span>
-          <small>${escapeHtml(m.provider)}</small>
+          <input type="checkbox" name="${roleName}" value="${escapeHtml(m.id)}" ${checked} ${!m.enabled && !checked ? 'disabled' : ''}>
+          <span>${escapeHtml(modelLabel(m))}${m.enabled ? '' : ' (disabled)'}</span>
         </label>
       `;
     }).join('');

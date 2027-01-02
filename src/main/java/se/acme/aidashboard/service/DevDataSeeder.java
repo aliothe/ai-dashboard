@@ -97,12 +97,13 @@ public class DevDataSeeder
                 "Locked until P0 and P1 tiers finish.",
                 se.acme.aidashboard.domain.Priority.ofRank( 2 ) );
 
-        workflowService.startTask( p0a.id(), "coder-alpha", "claude-sonnet-4" );
-        workflowService.reportProgress( p0a.id(), "coder-alpha", "claude-sonnet-4", 100, "All Spock specs passing" );
+        final var claimA = workflowService.startTask( p0a.id(), "coder-alpha", "claude-sonnet-4" );
+        workflowService.reportProgress( p0a.id(), "coder-alpha", "claude-sonnet-4", claimA.claimId(), 100, "All Spock specs passing" );
         workflowService.submitForReview(
                 p0a.id(),
                 "coder-alpha",
                 "claude-sonnet-4",
+                claimA.claimId(),
                 "Ready for Gemini 2.5 Pro review",
                 new TaskEvidence(
                         "feat/priority-gate",
@@ -113,7 +114,7 @@ public class DevDataSeeder
                         "28 passed, 0 failed",
                         "Added SQLite WAL schema and functional-core priority gate invariants." ) );
 
-        workflowService.startTask( p0b.id(), "coder-beta", "qwen2.5-coder-32b" );
-        workflowService.reportProgress( p0b.id(), "coder-beta", "qwen2.5-coder-32b", 65, "Implementing approve_task and request_changes tools" );
+        final var claimB = workflowService.startTask( p0b.id(), "coder-beta", "qwen2.5-coder-32b" );
+        workflowService.reportProgress( p0b.id(), "coder-beta", "qwen2.5-coder-32b", claimB.claimId(), 65, "Implementing approve_task and request_changes tools" );
     }
 }

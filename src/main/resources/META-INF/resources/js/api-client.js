@@ -9,6 +9,7 @@ async function request(path, options = {}) {
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
+      'X-Dashboard-Request': '1',
       ...(customHeaders || {})
     }
   });
@@ -34,6 +35,21 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  listMessages(afterSequence, limit) {
+    return request(`/ui/api/messages?folder=all&afterSequence=${afterSequence}&limit=${limit}`);
+  },
+  listMessageAgents() {
+    return request('/ui/api/messages/agents');
+  },
+  sendMessage(body) {
+    return request('/ui/api/messages', { method: 'POST', body: JSON.stringify(body) });
+  },
+  replyToMessage(id, body) {
+    return request(`/ui/api/messages/${encodeURIComponent(id)}/reply`, { method: 'POST', body: JSON.stringify(body) });
+  },
+  acknowledgeMessage(id) {
+    return request(`/ui/api/messages/${encodeURIComponent(id)}/acknowledge`, { method: 'POST' });
+  },
   listModels(includeDisabled = true) {
     return request(`/ui/api/models?includeDisabled=${includeDisabled}`);
   },

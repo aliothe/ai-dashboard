@@ -1,5 +1,6 @@
 package se.acme.aidashboard.service;
 
+import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import se.acme.aidashboard.core.PriorityGatePolicy;
 import se.acme.aidashboard.core.TeamConfigPolicy;
 import se.acme.aidashboard.domain.AgentRole;
@@ -240,6 +241,27 @@ public final class TaskWorkflowService
             final AgentRole role,
             final String modelId )
     {
+        return claimNextTask( blueprintId, agentId, role, modelId, null );
+    }
+
+    /**
+     * Atomically claims the oldest eligible task in the active priority tier for a configured {@code CODER} or
+     * {@code REVIEWER} model.
+     *
+     * @param blueprintId blueprint identifier
+     * @param agentId agent instance identifier
+     * @param role {@link AgentRole#CODER} or {@link AgentRole#REVIEWER}
+     * @param modelId model identifier presented by the agent
+     * @param reporterId authenticated principal identifier, or {@code null} for a local caller
+     * @return the claimed task, or {@link Optional#empty()} if no task is currently claimable in the active tier
+     */
+    public Optional<Task> claimNextTask(
+            final BlueprintId blueprintId,
+            final String agentId,
+            final AgentRole role,
+            final String modelId,
+            final String reporterId )
+    {
         Objects.requireNonNull( blueprintId, "blueprintId must not be null" );
         requireNonBlank( agentId, "agentId" );
         Objects.requireNonNull( role, "role must not be null" );
@@ -253,7 +275,7 @@ public final class TaskWorkflowService
             TeamConfigPolicy.assertAuthorized( team, role, modelId );
 
             final List<Task> blueprintTasks = taskStore.findByBlueprintId( blueprintId );
-            final Optional<Task> candidateOpt = PriorityGatePolicy.findNextClaimableTask( role, blueprintTasks );
+            final Optional<Task> candidateOpt = PriorityGatePolicy.findNextClaimableTask( role, agentId, blueprintTasks );
             if( candidateOpt.isEmpty() )
             {
                 return new TxOutcome<>( Optional.empty(), List.of() );
@@ -283,13 +305,15 @@ public final class TaskWorkflowService
                         candidate.version() + 1,
                         candidate.createdAt(),
                         now,
-                        null );
+                        null,
+                        UUID.randomUUID() );
                 eventType = "CLAIMED_FOR_CODING";
                 summary = agentId.trim() + " (" + modelId.trim() + ") claimed " + claimed.priority().label()
                         + " task '" + claimed.title() + "' for coding";
             }
             else
             {
+                TaskClaimPolicy.requireIndependentReviewer( candidate, agentId );
                 claimed = new Task(
                         candidate.id(),
                         candidate.blueprintId(),
@@ -308,7 +332,8 @@ public final class TaskWorkflowService
                         candidate.version() + 1,
                         candidate.createdAt(),
                         now,
-                        null );
+                        null,
+                        UUID.randomUUID() );
                 eventType = "CLAIMED_FOR_REVIEW";
                 summary = agentId.trim() + " (" + modelId.trim() + ") claimed " + claimed.priority().label()
                         + " task '" + claimed.title() + "' for review";
@@ -324,7 +349,7 @@ public final class TaskWorkflowService
                     eventType,
                     summary,
                     claimed.progressPercent(),
-                    "{}",
+                    reporterMetadata( agentId, reporterId ),
                     now ) );
             final DashboardEvent event = DashboardEvent.of(
                     "task.updated",
@@ -349,6 +374,24 @@ public final class TaskWorkflowService
      * @return updated {@link Task} in {@link TaskStatus#IN_PROGRESS}
      */
     public Task startTask( final TaskId taskId, final String agentId, final String modelId )
+    {
+        return startTask( taskId, agentId, modelId, null );
+    }
+
+    /**
+     * Starts a specific {@code TODO} task for an authorized {@code CODER} model after verifying the priority gate.
+     *
+     * @param taskId task identifier
+     * @param agentId coding agent identifier
+     * @param modelId coding model identifier
+     * @param reporterId authenticated principal identifier, or {@code null} for a local caller
+     * @return updated {@link Task} in {@link TaskStatus#IN_PROGRESS}
+     */
+    public Task startTask(
+            final TaskId taskId,
+            final String agentId,
+            final String modelId,
+            final String reporterId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( agentId, "agentId" );
@@ -385,10 +428,12 @@ public final class TaskWorkflowService
                     existing.reviewerAgent(),
                     existing.reviewerModelId(),
                     existing.latestNote(),
+                    existing.evidence(),
                     existing.version() + 1,
                     existing.createdAt(),
                     now,
-                    null );
+                    null,
+                    UUID.randomUUID() );
             assertOptimisticUpdate( taskStore.update( started, existing.version() ), started.id() );
             final String summary = agentId.trim() + " (" + modelId.trim() + ") started " + started.priority().label()
                     + " task '" + started.title() + "'";
@@ -401,7 +446,7 @@ public final class TaskWorkflowService
                     "STARTED",
                     summary,
                     started.progressPercent(),
-                    "{}",
+                    reporterMetadata( agentId, reporterId ),
                     now ) );
             return new TxOutcome<>(
                     started,
@@ -418,6 +463,7 @@ public final class TaskWorkflowService
      * @param taskId task identifier
      * @param agentId coding agent identifier
      * @param modelId coding model identifier
+     * @param claimId active worker claim identifier
      * @param progressPercent completion percentage ({@code 0..100})
      * @param note progress update note
      * @return updated {@link Task}
@@ -426,8 +472,33 @@ public final class TaskWorkflowService
             final TaskId taskId,
             final String agentId,
             final String modelId,
+            final UUID claimId,
             final int progressPercent,
             final String note )
+    {
+        return reportProgress( taskId, agentId, modelId, claimId, progressPercent, note, null );
+    }
+
+    /**
+     * Records incremental progress and a status note for an {@code IN_PROGRESS} task by an authorized {@code CODER}.
+     *
+     * @param taskId task identifier
+     * @param agentId coding agent identifier
+     * @param modelId coding model identifier
+     * @param claimId active worker claim identifier
+     * @param progressPercent completion percentage ({@code 0..100})
+     * @param note progress update note
+     * @param reporterId authenticated principal identifier, or {@code null} for a local caller
+     * @return updated {@link Task}
+     */
+    public Task reportProgress(
+            final TaskId taskId,
+            final String agentId,
+            final String modelId,
+            final UUID claimId,
+            final int progressPercent,
+            final String note,
+            final String reporterId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( agentId, "agentId" );
@@ -458,6 +529,7 @@ public final class TaskWorkflowService
                                 + "; expected IN_PROGRESS." );
             }
             PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
+            TaskClaimPolicy.requireOwner( existing, AgentRole.CODER, agentId, modelId, claimId );
 
             final String cleanNote = note == null ? "" : note.trim();
             final Task updated = new Task(
@@ -469,15 +541,17 @@ public final class TaskWorkflowService
                     TaskStatus.IN_PROGRESS,
                     BlockedReason.NONE,
                     progressPercent,
-                    existing.coderAgent() != null ? existing.coderAgent() : agentId.trim(),
-                    existing.coderModelId() != null ? existing.coderModelId() : modelId.trim(),
+                    existing.coderAgent(),
+                    existing.coderModelId(),
                     existing.reviewerAgent(),
                     existing.reviewerModelId(),
                     cleanNote.isEmpty() ? existing.latestNote() : cleanNote,
+                    existing.evidence(),
                     existing.version() + 1,
                     existing.createdAt(),
                     now,
-                    null );
+                    null,
+                    existing.claimId() );
             assertOptimisticUpdate( taskStore.update( updated, existing.version() ), updated.id() );
             final String summary = agentId.trim() + " (" + modelId.trim() + ") reported " + progressPercent + "% on '"
                     + updated.title() + "'" + ( cleanNote.isEmpty() ? "" : ": " + cleanNote );
@@ -490,7 +564,7 @@ public final class TaskWorkflowService
                     "PROGRESS",
                     cleanNote.isEmpty() ? "Progress updated to " + progressPercent + "%" : cleanNote,
                     progressPercent,
-                    "{}",
+                    reporterMetadata( agentId, reporterId ),
                     now ) );
             return new TxOutcome<>(
                     updated,
@@ -507,6 +581,7 @@ public final class TaskWorkflowService
      * @param taskId task identifier
      * @param agentId coding agent identifier
      * @param modelId coding model identifier
+     * @param claimId active worker claim identifier
      * @param summaryNote summary of the implemented work
      * @return updated {@link Task} in {@link TaskStatus#IN_REVIEW}
      */
@@ -514,9 +589,10 @@ public final class TaskWorkflowService
             final TaskId taskId,
             final String agentId,
             final String modelId,
+            final UUID claimId,
             final String summaryNote )
     {
-        return submitForReview( taskId, agentId, modelId, summaryNote, TaskEvidence.empty() );
+        return submitForReview( taskId, agentId, modelId, claimId, summaryNote, TaskEvidence.empty() );
     }
 
     /**
@@ -526,6 +602,7 @@ public final class TaskWorkflowService
      * @param taskId task identifier
      * @param agentId coding agent identifier
      * @param modelId coding model identifier
+     * @param claimId active worker claim identifier
      * @param summaryNote summary of the implemented work
      * @param evidence optional structured work evidence
      * @return updated {@link Task} in {@link TaskStatus#IN_REVIEW}
@@ -534,8 +611,34 @@ public final class TaskWorkflowService
             final TaskId taskId,
             final String agentId,
             final String modelId,
+            final UUID claimId,
             final String summaryNote,
             final TaskEvidence evidence )
+    {
+        return submitForReview( taskId, agentId, modelId, claimId, summaryNote, evidence, null );
+    }
+
+    /**
+     * Submits an {@code IN_PROGRESS} task for review by a configured {@code REVIEWER} model with optional structured
+     * work evidence (branch/commit, changed files, test summary, diff summary).
+     *
+     * @param taskId task identifier
+     * @param agentId coding agent identifier
+     * @param modelId coding model identifier
+     * @param claimId active worker claim identifier
+     * @param summaryNote summary of the implemented work
+     * @param evidence optional structured work evidence
+     * @param reporterId authenticated principal identifier, or {@code null} for a local caller
+     * @return updated {@link Task} in {@link TaskStatus#IN_REVIEW}
+     */
+    public Task submitForReview(
+            final TaskId taskId,
+            final String agentId,
+            final String modelId,
+            final UUID claimId,
+            final String summaryNote,
+            final TaskEvidence evidence,
+            final String reporterId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( agentId, "agentId" );
@@ -563,6 +666,7 @@ public final class TaskWorkflowService
                                 + "; expected IN_PROGRESS." );
             }
             PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
+            TaskClaimPolicy.requireOwner( existing, AgentRole.CODER, agentId, modelId, claimId );
 
             final String cleanNote = summaryNote == null ? "" : summaryNote.trim();
             final Task submitted = new Task(
@@ -574,8 +678,8 @@ public final class TaskWorkflowService
                     TaskStatus.IN_REVIEW,
                     BlockedReason.NONE,
                     100,
-                    existing.coderAgent() != null ? existing.coderAgent() : agentId.trim(),
-                    existing.coderModelId() != null ? existing.coderModelId() : modelId.trim(),
+                    existing.coderAgent(),
+                    existing.coderModelId(),
                     null,
                     null,
                     cleanNote.isEmpty() ? existing.latestNote() : cleanNote,
@@ -596,7 +700,7 @@ public final class TaskWorkflowService
                     "SUBMITTED_FOR_REVIEW",
                     cleanNote.isEmpty() ? summary : cleanNote,
                     100,
-                    "{}",
+                    reporterMetadata( agentId, reporterId ),
                     now ) );
             return new TxOutcome<>(
                     submitted,
@@ -615,6 +719,7 @@ public final class TaskWorkflowService
      * @param taskId task identifier
      * @param agentId reviewer agent identifier
      * @param modelId reviewer model identifier
+     * @param claimId active worker claim identifier
      * @param reviewNote optional approval note
      * @return {@link TerminalTransitionResult} containing the completed task and any unlocked/unblocked tasks
      */
@@ -622,7 +727,31 @@ public final class TaskWorkflowService
             final TaskId taskId,
             final String agentId,
             final String modelId,
+            final UUID claimId,
             final String reviewNote )
+    {
+        return approveTask( taskId, agentId, modelId, claimId, reviewNote, null );
+    }
+
+    /**
+     * Approves an {@code IN_REVIEW} task as a configured {@code REVIEWER} model, unlocking lower tiers and
+     * auto-unblocking preempted tasks when the active tier completes.
+     *
+     * @param taskId task identifier
+     * @param agentId reviewer agent identifier
+     * @param modelId reviewer model identifier
+     * @param claimId active worker claim identifier
+     * @param reviewNote optional approval note
+     * @param reporterId authenticated principal identifier, or {@code null} for a local caller
+     * @return {@link TerminalTransitionResult} containing the completed task and any unlocked/unblocked tasks
+     */
+    public TerminalTransitionResult approveTask(
+            final TaskId taskId,
+            final String agentId,
+            final String modelId,
+            final UUID claimId,
+            final String reviewNote,
+            final String reporterId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( agentId, "agentId" );
@@ -644,6 +773,7 @@ public final class TaskWorkflowService
             }
             final List<Task> blueprintTasksBefore = taskStore.findByBlueprintId( blueprint.id() );
             PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasksBefore );
+            TaskClaimPolicy.requireOwner( existing, AgentRole.REVIEWER, agentId, modelId, claimId );
 
             final String cleanNote = reviewNote == null ? "" : reviewNote.trim();
             final Task approved = new Task(
@@ -677,7 +807,7 @@ public final class TaskWorkflowService
                     "APPROVED",
                     cleanNote.isEmpty() ? summary : cleanNote,
                     100,
-                    "{}",
+                    reporterMetadata( agentId, reporterId ),
                     now ) );
 
             final List<DashboardEvent> events = new ArrayList<>();
@@ -699,6 +829,7 @@ public final class TaskWorkflowService
      * @param taskId task identifier
      * @param agentId reviewer agent identifier
      * @param modelId reviewer model identifier
+     * @param claimId active worker claim identifier
      * @param feedbackNote required explanation of requested changes
      * @return updated {@link Task} returned to {@link TaskStatus#TODO}
      */
@@ -706,7 +837,31 @@ public final class TaskWorkflowService
             final TaskId taskId,
             final String agentId,
             final String modelId,
+            final UUID claimId,
             final String feedbackNote )
+    {
+        return requestChanges( taskId, agentId, modelId, claimId, feedbackNote, null );
+    }
+
+    /**
+     * Rejects an {@code IN_REVIEW} task as a configured {@code REVIEWER} model, returning it to {@code TODO} with
+     * actionable feedback while keeping the priority gate closed.
+     *
+     * @param taskId task identifier
+     * @param agentId reviewer agent identifier
+     * @param modelId reviewer model identifier
+     * @param claimId active worker claim identifier
+     * @param feedbackNote required explanation of requested changes
+     * @param reporterId authenticated principal identifier, or {@code null} for a local caller
+     * @return updated {@link Task} returned to {@link TaskStatus#TODO}
+     */
+    public Task requestChanges(
+            final TaskId taskId,
+            final String agentId,
+            final String modelId,
+            final UUID claimId,
+            final String feedbackNote,
+            final String reporterId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         requireNonBlank( agentId, "agentId" );
@@ -729,6 +884,7 @@ public final class TaskWorkflowService
             }
             final List<Task> blueprintTasks = taskStore.findByBlueprintId( blueprint.id() );
             PriorityGatePolicy.assertGateOpen( blueprint.id(), existing.id(), existing.priority(), blueprintTasks );
+            TaskClaimPolicy.requireOwner( existing, AgentRole.REVIEWER, agentId, modelId, claimId );
 
             final String cleanFeedback = feedbackNote.trim();
             final Task returned = new Task(
@@ -761,7 +917,7 @@ public final class TaskWorkflowService
                     "CHANGES_REQUESTED",
                     cleanFeedback,
                     returned.progressPercent(),
-                    "{}",
+                    reporterMetadata( agentId, reporterId ),
                     now ) );
             return new TxOutcome<>(
                     returned,
@@ -779,6 +935,7 @@ public final class TaskWorkflowService
      * @param actorId agent or human identifier
      * @param agentRole optional agent role ({@code null} for human UI actions)
      * @param modelId model identifier when {@code agentRole != null}
+     * @param claimId active worker claim identifier for a Coder or Reviewer
      * @param reason blocking explanation
      * @return updated {@link Task} in {@link TaskStatus#BLOCKED}
      */
@@ -787,9 +944,10 @@ public final class TaskWorkflowService
             final String actorId,
             final AgentRole agentRole,
             final String modelId,
+            final UUID claimId,
             final String reason )
     {
-        return blockTask( taskId, actorId, agentRole, modelId, BlockedReason.MANUAL, reason );
+        return blockTask( taskId, actorId, agentRole, modelId, claimId, BlockedReason.MANUAL, reason );
     }
 
     /**
@@ -800,6 +958,7 @@ public final class TaskWorkflowService
      * @param actorId agent or human identifier
      * @param agentRole optional agent role ({@code null} for human UI actions)
      * @param modelId model identifier when {@code agentRole != null}
+     * @param claimId active worker claim identifier for a Coder or Reviewer
      * @param blockedReason {@link BlockedReason#MANUAL} or {@link BlockedReason#AWAITING_USER_INPUT}
      * @param reason blocking explanation or question for the user
      * @return updated {@link Task} in {@link TaskStatus#BLOCKED}
@@ -809,8 +968,36 @@ public final class TaskWorkflowService
             final String actorId,
             final AgentRole agentRole,
             final String modelId,
+            final UUID claimId,
             final BlockedReason blockedReason,
             final String reason )
+    {
+        return blockTask( taskId, actorId, agentRole, modelId, claimId, blockedReason, reason, null );
+    }
+
+    /**
+     * Marks a non-terminal task as {@code BLOCKED} with either {@link BlockedReason#MANUAL} or
+     * {@link BlockedReason#AWAITING_USER_INPUT}.
+     *
+     * @param taskId task identifier
+     * @param actorId agent or human identifier
+     * @param agentRole optional agent role ({@code null} for human UI actions)
+     * @param modelId model identifier when {@code agentRole != null}
+     * @param claimId active worker claim identifier for a Coder or Reviewer
+     * @param blockedReason {@link BlockedReason#MANUAL} or {@link BlockedReason#AWAITING_USER_INPUT}
+     * @param reason blocking explanation or question for the user
+     * @param reporterId authenticated principal identifier, or {@code null} for a local caller
+     * @return updated {@link Task} in {@link TaskStatus#BLOCKED}
+     */
+    public Task blockTask(
+            final TaskId taskId,
+            final String actorId,
+            final AgentRole agentRole,
+            final String modelId,
+            final UUID claimId,
+            final BlockedReason blockedReason,
+            final String reason,
+            final String reporterId )
     {
         Objects.requireNonNull( taskId, "taskId must not be null" );
         Objects.requireNonNull( blockedReason, "blockedReason must not be null" );
@@ -832,9 +1019,15 @@ public final class TaskWorkflowService
                 final TeamConfig team = teamConfigService.resolveForBlueprint( blueprint );
                 TeamConfigPolicy.assertAuthorized( team, agentRole, modelId );
             }
+            if( agentRole == AgentRole.CODER || agentRole == AgentRole.REVIEWER )
+            {
+                PriorityGatePolicy.assertBlueprintActiveForExecution( blueprint );
+                TaskClaimPolicy.requireOwner( existing, agentRole, actorId, modelId, claimId );
+            }
             final boolean allowedSource = existing.status() == TaskStatus.IN_PROGRESS
                     || existing.status() == TaskStatus.TODO
-                    || ( blockedReason == BlockedReason.AWAITING_USER_INPUT && existing.status() == TaskStatus.IN_REVIEW );
+                    || ( ( blockedReason == BlockedReason.AWAITING_USER_INPUT || agentRole == AgentRole.REVIEWER )
+                            && existing.status() == TaskStatus.IN_REVIEW );
             if( !allowedSource )
             {
                 throw new InvalidTaskTransitionException(
@@ -875,7 +1068,7 @@ public final class TaskWorkflowService
                     awaitingUser ? "AWAITING_USER_INPUT" : "BLOCKED_MANUAL",
                     cleanReason,
                     blocked.progressPercent(),
-                    "{}",
+                    reporterMetadata( actorId, reporterId ),
                     now ) );
             return new TxOutcome<>(
                     blocked,
@@ -1202,7 +1395,8 @@ public final class TaskWorkflowService
                     existing.version() + 1,
                     existing.createdAt(),
                     now,
-                    existing.completedAt() );
+                    existing.completedAt(),
+                    nextStatus == existing.status() ? existing.claimId() : null );
             assertOptimisticUpdate( taskStore.update( updated, existing.version() ), updated.id() );
 
             final String changeMsg = priorityChanged
@@ -1288,7 +1482,8 @@ public final class TaskWorkflowService
                     existing.version() + 1,
                     existing.createdAt(),
                     now,
-                    existing.completedAt() );
+                    existing.completedAt(),
+                    existing.claimId() );
             assertOptimisticUpdate( taskStore.update( updated, existing.version() ), updated.id() );
             final String summary = actorId.trim() + " added guidance on '" + updated.title() + "': " + cleanComment;
             taskStore.insertEvent( new TaskEvent(
@@ -1352,6 +1547,7 @@ public final class TaskWorkflowService
                         existing.reviewerAgent(),
                         existing.reviewerModelId(),
                         cleanReason,
+                        existing.evidence(),
                         existing.version() + 1,
                         existing.createdAt(),
                         now,
@@ -1374,6 +1570,7 @@ public final class TaskWorkflowService
                         null,
                         null,
                         cleanReason,
+                        existing.evidence(),
                         existing.version() + 1,
                         existing.createdAt(),
                         now,
@@ -1754,6 +1951,28 @@ public final class TaskWorkflowService
     {
         return blueprintStore.findById( blueprintId )
                 .orElseThrow( () -> ResourceNotFoundException.of( "Blueprint", blueprintId ) );
+    }
+
+    /**
+     * Finds the blueprint that owns a task.
+     *
+     * @param taskId task identifier
+     * @return owning blueprint identifier
+     * @throws ResourceNotFoundException if the task does not exist
+     */
+    public BlueprintId getTaskBlueprintId( final TaskId taskId )
+    {
+        return requireTask( taskId ).blueprintId();
+    }
+
+    private static String reporterMetadata( final String agentId, final String reporterId )
+    {
+        if( reporterId == null || reporterId.equals( agentId ) )
+        {
+            return "{}";
+        }
+        final char[] encoded = JsonStringEncoder.getInstance().quoteAsString( reporterId );
+        return "{\"reporterId\":\"" + new String( encoded ) + "\"}";
     }
 
     private Task requireTask( final TaskId taskId )

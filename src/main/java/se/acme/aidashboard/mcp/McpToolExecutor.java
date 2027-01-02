@@ -8,6 +8,7 @@ import se.acme.aidashboard.domain.ResourceNotFoundException;
 import se.acme.aidashboard.domain.UnauthorizedModelRoleException;
 import io.quarkiverse.mcp.server.ToolCallException;
 
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
@@ -20,6 +21,15 @@ final class McpToolExecutor
 {
     private McpToolExecutor()
     {
+    }
+
+    static <T> T createDraft( final Optional<Boolean> startImmediately, final Supplier<T> create )
+    {
+        if( startImmediately.orElse( false ) )
+        {
+            throw new ToolCallException( "MCP creates drafts only. Ask the operator to approve the blueprint." );
+        }
+        return run( create );
     }
 
     static <T> T run( final Supplier<T> action )

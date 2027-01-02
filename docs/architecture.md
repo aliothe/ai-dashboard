@@ -102,7 +102,7 @@ sequenceDiagram
 
     Human->>Coord: Start /swarm using ai-dashboard skill
     Coord->>Coord: Run agy models
-    Coord->>Dash: MCP sync_available_models(replaceCatalog=true)
+    Coord->>Dash: MCP sync_available_models(harnessName, sourceId, models)
     Dash-->>UI: SSE model.updated (real models appear live)
 
     Coord->>Dash: MCP create_project + create_task (P0..P3, DRAFT)

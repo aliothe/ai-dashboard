@@ -67,7 +67,7 @@ class BlueprintLifecycleSpec extends Specification
 
         when: "Human pauses the blueprint"
         harness.blueprintService.pauseBlueprint( blueprintId )
-        harness.taskWorkflowService.reportProgress( p0.id(), "coder-1", "claude-sonnet-4", 50, "Halfway" )
+        harness.taskWorkflowService.reportProgress( p0.id(), "coder-1", "claude-sonnet-4", claimed.claimId(), 50, "Halfway" )
 
         then: "agent progress is blocked while paused"
         BlueprintNotActiveException pausedEx = thrown()
@@ -81,7 +81,7 @@ class BlueprintLifecycleSpec extends Specification
         when: "Human resumes the blueprint"
         harness.blueprintService.resumeBlueprint( blueprintId )
         Task progressed = harness.taskWorkflowService.reportProgress(
-                p0.id(), "coder-1", "claude-sonnet-4", 50, "Resumed progress" )
+                p0.id(), "coder-1", "claude-sonnet-4", claimed.claimId(), 50, "Resumed progress" )
 
         then:
         progressed.progressPercent() == 50

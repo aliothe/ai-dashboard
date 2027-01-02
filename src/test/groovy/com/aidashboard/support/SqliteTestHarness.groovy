@@ -43,8 +43,14 @@ final class SqliteTestHarness
     final ModelTelemetryService modelTelemetryService
     final CapturingEventPublisher events
     final Clock clock
+    final DataSource dataSource
 
     SqliteTestHarness( final Path tempDir )
+    {
+        this( tempDir, "latest" )
+    }
+
+    SqliteTestHarness( final Path tempDir, final String migrationTarget )
     {
         final String dbFile = tempDir.resolve( "test-dashboard.db" ).toAbsolutePath().toString()
         final SQLiteConfig sqliteConfig = new SQLiteConfig()
@@ -54,6 +60,7 @@ final class SqliteTestHarness
         sqliteConfig.setTransactionMode( SQLiteConfig.TransactionMode.IMMEDIATE )
         final SQLiteDataSource rawDataSource = new SQLiteDataSource( sqliteConfig )
         rawDataSource.setUrl( "jdbc:sqlite:" + dbFile )
+        this.dataSource = rawDataSource
 
         try( Connection conn = rawDataSource.getConnection();
              Statement stmt = conn.createStatement() )
@@ -66,6 +73,7 @@ final class SqliteTestHarness
         Flyway.configure()
                 .dataSource( rawDataSource )
                 .locations( "classpath:db/migration" )
+                .target( migrationTarget )
                 .load()
                 .migrate()
 

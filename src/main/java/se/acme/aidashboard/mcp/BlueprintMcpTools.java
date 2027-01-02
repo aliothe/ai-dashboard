@@ -1,5 +1,6 @@
 package se.acme.aidashboard.mcp;
 
+import se.acme.aidashboard.domain.AgentRole;
 import se.acme.aidashboard.domain.Blueprint;
 import se.acme.aidashboard.domain.BlueprintId;
 import se.acme.aidashboard.domain.BlueprintSnapshot;
@@ -23,16 +24,19 @@ import java.util.Optional;
 @Singleton
 public final class BlueprintMcpTools
 {
+    private final McpAccess access;
     private final BlueprintService blueprintService;
 
     /**
      * Creates a new {@link BlueprintMcpTools}.
      *
+     * @param access MCP authorization boundary
      * @param blueprintService blueprint service; must not be {@code null}
      */
     @Inject
-    public BlueprintMcpTools( final BlueprintService blueprintService )
+    BlueprintMcpTools( final McpAccess access, final BlueprintService blueprintService )
     {
+        this.access = Objects.requireNonNull( access, "access must not be null" );
         this.blueprintService = Objects.requireNonNull( blueprintService, "blueprintService must not be null" );
     }
 
@@ -60,10 +64,10 @@ public final class BlueprintMcpTools
      * @param orchestratorOverride optional orchestrator model override
      * @param coderOverrides optional coder model overrides
      * @param reviewerOverrides optional reviewer model overrides
-     * @param startImmediately optional flag to start immediately as {@code ACTIVE}
+     * @param startImmediately compatibility flag that must be false or absent
      * @return persisted {@link Blueprint}
      */
-    @Tool( name = "create_blueprint", description = "Create an additional blueprint under a project with optional priority level count, team overrides, and DRAFT/ACTIVE initial state." )
+    @Tool( name = "create_blueprint", description = "Create an additional blueprint under a project with optional priority level count, team overrides, and DRAFT initial state." )
     public Blueprint createBlueprint(
             @ToolArg( description = "Owning project ID." ) final String projectId,
             @ToolArg( description = "Blueprint title." ) final String title,
@@ -72,17 +76,20 @@ public final class BlueprintMcpTools
             @ToolArg( description = "Optional Orchestrator model override for this blueprint." ) final Optional<String> orchestratorOverride,
             @ToolArg( description = "Optional Coder model overrides for this blueprint." ) final Optional<List<String>> coderOverrides,
             @ToolArg( description = "Optional Reviewer model overrides for this blueprint." ) final Optional<List<String>> reviewerOverrides,
-            @ToolArg( description = "Optional flag: set true to start immediately as ACTIVE; defaults to false (DRAFT awaiting human approval)." ) final Optional<Boolean> startImmediately )
+            @ToolArg( description = "Omit or set to false. Only the operator can activate a draft." ) final Optional<Boolean> startImmediately )
     {
-        return McpToolExecutor.run( () -> blueprintService.createBlueprint(
-                ProjectId.parse( projectId ),
-                title,
-                summaryMarkdown.orElse( "" ),
-                priorityLevels.orElse( null ),
-                orchestratorOverride.orElse( null ),
-                coderOverrides.orElse( null ),
-                reviewerOverrides.orElse( null ),
-                startImmediately.orElse( false ) ) );
+        return McpToolExecutor.createDraft( startImmediately, () ->
+        {
+            access.requireProjectWrite();
+            return blueprintService.createBlueprint(
+                    ProjectId.parse( projectId ),
+                    title,
+                    summaryMarkdown.orElse( "" ),
+                    priorityLevels.orElse( null ),
+                    orchestratorOverride.orElse( null ),
+                    coderOverrides.orElse( null ),
+                    reviewerOverrides.orElse( null ) );
+        } );
     }
 
     /**
@@ -105,13 +112,17 @@ public final class BlueprintMcpTools
             @ToolArg( description = "Optional new Markdown blueprint summary." ) final Optional<String> summaryMarkdown,
             @ToolArg( description = "Optional new priority level count (1 to 10)." ) final Optional<Integer> priorityLevels )
     {
-        return McpToolExecutor.run( () -> blueprintService.updateBlueprintByAgent(
-                BlueprintId.parse( blueprintId ),
-                agentId,
-                modelId,
-                title.orElse( null ),
-                summaryMarkdown.orElse( null ),
-                priorityLevels.orElse( null ) ) );
+        return McpToolExecutor.run( () ->
+        {
+            access.requireActor( agentId, AgentRole.ORCHESTRATOR, modelId );
+            return blueprintService.updateBlueprintByAgent(
+                    BlueprintId.parse( blueprintId ),
+                    agentId,
+                    modelId,
+                    title.orElse( null ),
+                    summaryMarkdown.orElse( null ),
+                    priorityLevels.orElse( null ) );
+        } );
     }
 
     /**

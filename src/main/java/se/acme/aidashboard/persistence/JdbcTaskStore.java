@@ -40,7 +40,7 @@ public final class JdbcTaskStore implements TaskStore
             .configure( DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false );
     private static final String TASK_COLUMNS = "id, blueprint_id, title, description, priority_rank, priority_label, status, "
             + "blocked_reason, progress_percent, coder_agent, coder_model_id, reviewer_agent, reviewer_model_id, "
-            + "latest_note, evidence_json, version, created_at, updated_at, completed_at";
+            + "latest_note, evidence_json, version, created_at, updated_at, completed_at, claim_id";
 
     private final DataSource dataSource;
 
@@ -87,7 +87,7 @@ public final class JdbcTaskStore implements TaskStore
         Objects.requireNonNull( projectId, "projectId must not be null" );
         final String sql = "SELECT t.id, t.blueprint_id, t.title, t.description, t.priority_rank, t.priority_label, t.status, "
                 + "t.blocked_reason, t.progress_percent, t.coder_agent, t.coder_model_id, t.reviewer_agent, "
-                + "t.reviewer_model_id, t.latest_note, t.evidence_json, t.version, t.created_at, t.updated_at, t.completed_at "
+                + "t.reviewer_model_id, t.latest_note, t.evidence_json, t.version, t.created_at, t.updated_at, t.completed_at, t.claim_id "
                 + "FROM task t INNER JOIN blueprint b ON t.blueprint_id = b.id WHERE b.project_id = ? "
                 + "ORDER BY t.priority_rank ASC, t.created_at ASC, t.id ASC";
         try( Connection conn = dataSource.getConnection();
@@ -139,7 +139,7 @@ public final class JdbcTaskStore implements TaskStore
     {
         Objects.requireNonNull( task, "task must not be null" );
         final String sql = "INSERT INTO task (" + TASK_COLUMNS + ") "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
@@ -162,6 +162,7 @@ public final class JdbcTaskStore implements TaskStore
             stmt.setString( 17, task.createdAt().toString() );
             stmt.setString( 18, task.updatedAt().toString() );
             setNullableString( stmt, 19, task.completedAt() == null ? null : task.completedAt().toString() );
+            setNullableString( stmt, 20, task.claimId() == null ? null : task.claimId().toString() );
             stmt.executeUpdate();
         }
         catch( final SQLException e )
@@ -177,7 +178,7 @@ public final class JdbcTaskStore implements TaskStore
         final String sql = "UPDATE task SET title = ?, description = ?, priority_rank = ?, priority_label = ?, "
                 + "status = ?, blocked_reason = ?, progress_percent = ?, coder_agent = ?, coder_model_id = ?, "
                 + "reviewer_agent = ?, reviewer_model_id = ?, latest_note = ?, evidence_json = ?, version = ?, updated_at = ?, "
-                + "completed_at = ? WHERE id = ? AND version = ?";
+                + "completed_at = ?, claim_id = ? WHERE id = ? AND version = ?";
         try( Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement( sql ) )
         {
@@ -197,8 +198,9 @@ public final class JdbcTaskStore implements TaskStore
             stmt.setInt( 14, task.version() );
             stmt.setString( 15, task.updatedAt().toString() );
             setNullableString( stmt, 16, task.completedAt() == null ? null : task.completedAt().toString() );
-            stmt.setString( 17, task.id().toString() );
-            stmt.setInt( 18, expectedVersion );
+            setNullableString( stmt, 17, task.claimId() == null ? null : task.claimId().toString() );
+            stmt.setString( 18, task.id().toString() );
+            stmt.setInt( 19, expectedVersion );
             return stmt.executeUpdate() > 0;
         }
         catch( final SQLException e )
@@ -414,6 +416,7 @@ public final class JdbcTaskStore implements TaskStore
     private static Task mapTask( final ResultSet rs ) throws SQLException
     {
         final String completedAtRaw = rs.getString( "completed_at" );
+        final String claimId = rs.getString( "claim_id" );
         return new Task(
                 TaskId.parse( rs.getString( "id" ) ),
                 BlueprintId.parse( rs.getString( "blueprint_id" ) ),
@@ -432,7 +435,8 @@ public final class JdbcTaskStore implements TaskStore
                 rs.getInt( "version" ),
                 Instant.parse( rs.getString( "created_at" ) ),
                 Instant.parse( rs.getString( "updated_at" ) ),
-                completedAtRaw == null ? null : Instant.parse( completedAtRaw ) );
+                completedAtRaw == null ? null : Instant.parse( completedAtRaw ),
+                claimId == null ? null : UUID.fromString( claimId ) );
     }
 
     private static String serializeEvidence( final TaskEvidence evidence )

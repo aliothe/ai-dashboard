@@ -31,7 +31,7 @@ Give you explicit control over when AI Coders and Reviewers are allowed to start
 - Web Components UI:
   - Display blueprint lifecycle badge (**Draft · Awaiting approval**, **Active**, **Paused**, **Completed**, **Archived**) in `<blueprint-header>`.
   - Add **Approve & start blueprint** button when `DRAFT`, **Pause claiming** button when `ACTIVE`, **Resume blueprint** button when `PAUSED`, and **Archive** action.
-  - Add **Copy Orchestrator brief** button that copies a ready-to-paste Markdown prompt containing the local MCP endpoint (`http://127.0.0.1:8080/mcp`), `projectId`, `blueprintId`, priority levels, and effective team models.
+  - Use **Copy Codex brief** or **Copy Antigravity brief** to copy a ready-to-paste Markdown prompt containing the local MCP endpoint (`http://127.0.0.1:8080/mcp`), `projectId`, `blueprintId`, priority levels, and effective team models.
 
 ## Increment 2: Human intervention UX
 
